@@ -1,0 +1,25 @@
+# Secrets & Environment Files
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Node / Next.js
+node_modules/
+.next/
+dist/
+out/
+*.tsbuildinfo
+
+# Flutter / Dart
+.dart_tool/
+build/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+*.sqlite
+*.sqlite-journal
+
+# OS / Editor
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1365 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PROMO_TYPES } from "@/lib/catalog";
+import {
+  calculateCartTotals,
+  calculateTierPromotionImpact,
+  formatAed,
+} from "@/lib/pricing";
+import type {
+  StoreDashboardData,
+  StoreInventoryView,
+  StoreOrderView,
+  StorePromotionView,
+  SupportedVoiceLanguage,
+} from "@/lib/storeService";
+import { evaluateTdraCompliance } from "@/lib/tdra";
+
+interface CartLineState {
+  skuId: string;
+  skuName: string;
+  unitLabel: string;
+  qty: number;
+  unitPriceAed: number;
+  discountPct: number;
+  promotionId: string | null;
+  platformCommissionPct: number;
+}
+
+interface VoiceChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  isError?: boolean;
+  toolTrace?: Array<{
+    tool: string;
+    args: Record<string, unknown>;
+    result: Record<string, unknown>;
+  }>;
+}
+
+interface BrowserSpeechRecognitionAlternative {
+  transcript: string;
+  confidence: number;
+}
+
+interface BrowserSpeechRecognitionResult {
+  isFinal: boolean;
+  length: number;
+  [index: number]: BrowserSpeechRecognitionAlternative;
+}
+
+interface BrowserSpeechRecognitionEvent {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: BrowserSpeechRecognitionResult;
+  };
+}
+
+interface BrowserSpeechRecognitionErrorEvent {
+  error: string;
+  message?: string;
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type BrowserSpeechRecognitionCtor = new () => BrowserSpeechRecognition;
+
+const VOICE_LANGUAGES: Array<{
+  code: SupportedVoiceLanguage;
+  speechLocale: string;
+  label: string;
+  sampleConfirm: string;
+}> = [
+  {
+    code: "hi",
+    speechLocale: "hi-IN",
+    label: "हिन्दी (Hindi)",
+    sampleConfirm: "Haan, confirm order karo.",
+  },
+  {
+    code: "ml",
+    speechLocale: "ml-IN",
+    label: "മലയാളം (Malayalam)",
+    sampleConfirm: "അതെ, ഓർഡർ കൺഫേം ചെയ്യൂ.",
+  },
+  {
+    code: "ar",
+    speechLocale: "ar-AE",
+    label: "العربية (Arabic)",
+    sampleConfirm: "نعم، اعتمد الطلب.",
+  },
+  {
+    code: "en",
+    speechLocale: "en-IN",
+    label: "English",
+    sampleConfirm: "Confirm order",
+  },
+];
+
+export function StoreSimulatorClient({
+  initialData,
+}: {
+  initialData: StoreDashboardData;
+}) {
+  const [data, setData] = useState<StoreDashboardData>(initialData);
+  const [loadingStore, setLoadingStore] = useState(false);
+
+  // Cart state
+  const [cart, setCart] = useState<CartLineState[]>([]);
+  const [placingOrder, setPlacingOrder] = useState(false);
+  const [orderMessage, setOrderMessage] = useState<string | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
+
+  // Voice simulator state
+  const [voiceLang, setVoiceLang] = useState<SupportedVoiceLanguage>(
+    initialData.selectedStore.preferredLanguage
+  );
+  const [simulatedGstHour, setSimulatedGstHour] = useState<number | null>(null);
+  const [messages, setMessages] = useState<VoiceChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [callingAgent, setCallingAgent] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+
+  // Browser Web Speech API (STT + TTS) state
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const [ttsSupported, setTtsSupported] = useState(false);
+  const [voiceAudioReply, setVoiceAudioReply] = useState(true);
+  const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState("");
+
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const finalTranscriptRef = useRef("");
+  const pointerDownAtRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const sendVoiceTurnRef = useRef<(userText?: string) => Promise<void>>(
+    async () => {}
+  );
+
+  useEffect(() => {
+    const win = window as unknown as {
+      SpeechRecognition?: BrowserSpeechRecognitionCtor;
+      webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
+      speechSynthesis?: SpeechSynthesis;
+    };
+    setSpeechSupported(
+      Boolean(win.SpeechRecognition || win.webkitSpeechRecognition)
+    );
+    setTtsSupported(Boolean(win.speechSynthesis));
+
+    return () => {
+      recognitionRef.current?.abort();
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const liveTdraStatus = useMemo(
+    () =>
+      evaluateTdraCompliance({
+        storeName: data.selectedStore.name,
+        voiceOptIn: data.selectedStore.voiceOptIn,
+        overrideGstHour: simulatedGstHour,
+      }),
+    [data.selectedStore.name, data.selectedStore.voiceOptIn, simulatedGstHour]
+  );
+
+  const cartSummary = useMemo(() => calculateCartTotals(cart), [cart]);
+
+  const lowStockItems = useMemo(
+    () => data.inventory.filter((item) => item.isLowStock),
+    [data.inventory]
+  );
+
+  async function refreshStore(storeId: string) {
+    setLoadingStore(true);
+    try {
+      const res = await fetch(
+        `/api/store?storeId=${encodeURIComponent(storeId)}`
+      );
+      if (!res.ok) throw new Error("Failed to load store data.");
+      const next = (await res.json()) as StoreDashboardData;
+      setData(next);
+      setVoiceLang(next.selectedStore.preferredLanguage);
+      setCart([]);
+      setMessages([]);
+      setOrderMessage(null);
+      setOrderError(null);
+      setVoiceError(null);
+    } catch (err) {
+      setOrderError(
+        err instanceof Error ? err.message : "Could not load store."
+      );
+    } finally {
+      setLoadingStore(false);
+    }
+  }
+
+  async function handleToggleVoiceOptIn() {
+    const nextOptIn = !data.selectedStore.voiceOptIn;
+    try {
+      const res = await fetch("/api/store", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storeId: data.selectedStore.id,
+          voiceOptIn: nextOptIn,
+        }),
+      });
+      const payload = (await res.json()) as {
+        store?: StoreDashboardData["selectedStore"];
+        error?: string;
+      };
+      if (!res.ok || !payload.store) {
+        throw new Error(payload.error ?? "Failed to update TDRA opt-in.");
+      }
+      setData((prev) => ({
+        ...prev,
+        selectedStore: payload.store!,
+        stores: prev.stores.map((s) =>
+          s.id === payload.store!.id ? payload.store! : s
+        ),
+      }));
+      setVoiceError(null);
+    } catch (err) {
+      setVoiceError(
+        err instanceof Error ? err.message : "Failed to update TDRA opt-in."
+      );
+    }
+  }
+
+  async function handleSelectLanguage(lang: SupportedVoiceLanguage) {
+    setVoiceLang(lang);
+    await fetch("/api/store", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        storeId: data.selectedStore.id,
+        preferredLanguage: lang,
+      }),
+    }).catch(() => undefined);
+  }
+
+  function addInventoryItemToCart(item: StoreInventoryView, qty: number) {
+    if (qty <= 0) return;
+    setOrderMessage(null);
+    setOrderError(null);
+
+    // Automatically match any active promotion if qty meets targetPromoQty
+    const matchingPromo = data.promotions
+      .filter((p) => p.skuId === item.skuId && qty >= p.targetPromoQty)
+      .sort((a, b) => b.discountPct - a.discountPct)[0];
+
+    setCart((prev) => {
+      const nextLine: CartLineState = {
+        skuId: item.skuId,
+        skuName: item.nameEn,
+        unitLabel: item.unitLabel,
+        qty,
+        unitPriceAed: item.unitPriceAed,
+        discountPct: matchingPromo ? matchingPromo.discountPct : 0,
+        promotionId: matchingPromo ? matchingPromo.id : null,
+        platformCommissionPct: matchingPromo
+          ? matchingPromo.platformCommissionPct
+          : 0,
+      };
+      const exists = prev.some((c) => c.skuId === item.skuId);
+      if (exists) {
+        return prev.map((c) => (c.skuId === item.skuId ? nextLine : c));
+      }
+      return [...prev, nextLine];
+    });
+  }
+
+  function acceptPromotionUpsell(promo: StorePromotionView) {
+    setOrderMessage(null);
+    setOrderError(null);
+    setCart((prev) => {
+      const nextLine: CartLineState = {
+        skuId: promo.skuId,
+        skuName: promo.skuName,
+        unitLabel: promo.unitLabel,
+        qty: promo.targetPromoQty,
+        unitPriceAed: promo.unitPriceAed,
+        discountPct: promo.discountPct,
+        promotionId: promo.id,
+        platformCommissionPct: promo.platformCommissionPct,
+      };
+      const exists = prev.some((c) => c.skuId === promo.skuId);
+      if (exists) {
+        return prev.map((c) => (c.skuId === promo.skuId ? nextLine : c));
+      }
+      return [...prev, nextLine];
+    });
+  }
+
+  function removeFromCart(skuId: string) {
+    setCart((prev) => prev.filter((c) => c.skuId !== skuId));
+  }
+
+  async function handleConfirmCartOrder() {
+    if (cart.length === 0) return;
+    setPlacingOrder(true);
+    setOrderMessage(null);
+    setOrderError(null);
+
+    try {
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storeId: data.selectedStore.id,
+          sourceChannel: "APP",
+          items: cart.map((c) => ({
+            skuId: c.skuId,
+            qty: c.qty,
+            promotionId: c.promotionId,
+          })),
+        }),
+      });
+      const payload = (await res.json()) as {
+        order?: StoreOrderView;
+        error?: string;
+      };
+      if (!res.ok || !payload.order) {
+        throw new Error(payload.error ?? "Failed to place order.");
+      }
+
+      setCart([]);
+      setOrderMessage(
+        `Order ${payload.order.id.slice(0, 8)} confirmed in Supabase (${formatAed(
+          payload.order.totalAed
+        )} incl. 5% VAT).`
+      );
+      setData((prev) => ({
+        ...prev,
+        recentOrders: [payload.order!, ...prev.recentOrders],
+      }));
+    } catch (err) {
+      setOrderError(
+        err instanceof Error ? err.message : "Order confirmation failed."
+      );
+    } finally {
+      setPlacingOrder(false);
+    }
+  }
+
+  async function sendVoiceTurn(userText?: string) {
+    setCallingAgent(true);
+    setVoiceError(null);
+
+    const nextMessages: VoiceChatMessage[] = userText
+      ? [
+          ...messages,
+          {
+            id: `u-${Date.now()}`,
+            role: "user",
+            text: userText,
+          },
+        ]
+      : messages;
+
+    if (userText) {
+      setMessages(nextMessages);
+      setChatInput("");
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20_000);
+
+    try {
+      const res = await fetch("/api/voice-sim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          storeId: data.selectedStore.id,
+          language: voiceLang,
+          overrideGstHour: simulatedGstHour,
+          messages: nextMessages
+            .filter((m) => !m.isError)
+            .map((m) => ({ role: m.role, text: m.text })),
+          cart: cart.map((c) => ({
+            skuId: c.skuId,
+            qty: c.qty,
+            promotionId: c.promotionId,
+          })),
+        }),
+      });
+
+      const rawText = await res.text();
+      let payload: {
+        reply?: string;
+        toolTrace?: VoiceChatMessage["toolTrace"];
+        createdOrder?: StoreOrderView | null;
+        cartConfirmed?: boolean;
+        updatedCart?: CartLineState[] | null;
+        error?: string;
+      } = {};
+      try {
+        payload = rawText ? (JSON.parse(rawText) as typeof payload) : {};
+      } catch {
+        payload = {
+          error: `Unexpected server response (${res.status}): ${rawText.slice(
+            0,
+            180
+          )}`,
+        };
+      }
+
+      if (!res.ok || !payload.reply) {
+        throw new Error(
+          payload.error ?? `Voice AI request failed (HTTP ${res.status}).`
+        );
+      }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          text: payload.reply!,
+          toolTrace: payload.toolTrace,
+        },
+      ]);
+
+      if (payload.updatedCart && !payload.createdOrder) {
+        setCart(payload.updatedCart);
+      }
+
+      if (payload.createdOrder) {
+        if (payload.cartConfirmed) {
+          setCart([]);
+        }
+        setOrderMessage(
+          `Order ${payload.createdOrder.id.slice(
+            0,
+            8
+          )} confirmed in Supabase via Voice AI (${formatAed(
+            payload.createdOrder.totalAed
+          )} incl. 5% VAT).`
+        );
+        setData((prev) => ({
+          ...prev,
+          recentOrders: [payload.createdOrder!, ...prev.recentOrders],
+        }));
+      }
+
+      if (voiceAudioReply) {
+        speakReply(payload.reply, activeLangMeta.speechLocale);
+      }
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error && err.name === "AbortError"
+          ? "Voice AI request timed out after 20 seconds. Please try again."
+          : err instanceof Error
+          ? err.message
+          : "Voice simulator error.";
+      setVoiceError(errorMessage);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: "assistant",
+          text: `Error: ${errorMessage}`,
+          isError: true,
+        },
+      ]);
+    } finally {
+      clearTimeout(timeoutId);
+      setCallingAgent(false);
+    }
+  }
+
+  sendVoiceTurnRef.current = sendVoiceTurn;
+
+  function stopSpeaking() {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  }
+
+  function speakReply(text: string, speechLocale: string) {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      return;
+    }
+    const synth = window.speechSynthesis;
+    synth.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = speechLocale;
+    utterance.rate = 1.0;
+
+    const voices = synth.getVoices();
+    const langPrefix = speechLocale.split("-")[0].toLowerCase();
+    const matchedVoice =
+      voices.find(
+        (v) => v.lang.toLowerCase() === speechLocale.toLowerCase()
+      ) ??
+      voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+    if (matchedVoice) {
+      utterance.voice = matchedVoice;
+    }
+
+    utterance.onstart = () => setIsSpeaking(true);
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
+
+    synth.speak(utterance);
+  }
+
+  function startListening() {
+    if (callingAgent || isListening) return;
+
+    const win = window as unknown as {
+      SpeechRecognition?: BrowserSpeechRecognitionCtor;
+      webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
+    };
+    const SpeechRecCtor =
+      win.SpeechRecognition || win.webkitSpeechRecognition;
+
+    if (!SpeechRecCtor) {
+      setVoiceError(
+        "Web Speech API (SpeechRecognition) is not supported in this browser. Try Chrome or Edge on desktop/Android."
+      );
+      return;
+    }
+
+    stopSpeaking();
+    setVoiceError(null);
+    setInterimTranscript("");
+    finalTranscriptRef.current = "";
+
+    const recognition = new SpeechRecCtor();
+    recognition.lang = activeLangMeta.speechLocale;
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onresult = (event) => {
+      let interim = "";
+      let finalChunk = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const transcript = res[0]?.transcript ?? "";
+        if (res.isFinal) {
+          finalChunk += `${transcript} `;
+        } else {
+          interim += transcript;
+        }
+      }
+
+      if (finalChunk.trim()) {
+        finalTranscriptRef.current = `${finalTranscriptRef.current} ${finalChunk}`.trim();
+      }
+      setInterimTranscript(
+        (finalTranscriptRef.current + " " + interim).trim()
+      );
+    };
+
+    recognition.onerror = (event) => {
+      if (event.error === "aborted") return;
+      setVoiceError(`Microphone error (${event.error}). Check mic permission.`);
+      setIsListening(false);
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+      const spoken = finalTranscriptRef.current.trim();
+      finalTranscriptRef.current = "";
+      setInterimTranscript("");
+      recognitionRef.current = null;
+
+      if (spoken) {
+        void sendVoiceTurnRef.current(spoken);
+      }
+    };
+
+    recognitionRef.current = recognition;
+    setIsListening(true);
+    try {
+      recognition.start();
+    } catch (err) {
+      setIsListening(false);
+      setVoiceError(
+        err instanceof Error ? err.message : "Could not start microphone."
+      );
+    }
+  }
+
+  function stopListening() {
+    recognitionRef.current?.stop();
+  }
+
+  function handleMicPointerDown() {
+    if (callingAgent) return;
+    pointerDownAtRef.current = Date.now();
+    if (!isListening) {
+      suppressNextClickRef.current = true;
+      startListening();
+    }
+  }
+
+  function handleMicPointerUp() {
+    const downAt = pointerDownAtRef.current;
+    pointerDownAtRef.current = null;
+    if (downAt !== null && Date.now() - downAt >= 350 && isListening) {
+      suppressNextClickRef.current = true;
+      stopListening();
+    }
+  }
+
+  function handleMicClick() {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    if (isListening) {
+      stopListening();
+    } else {
+      startListening();
+    }
+  }
+
+  const activeLangMeta =
+    VOICE_LANGUAGES.find((l) => l.code === voiceLang) ?? VOICE_LANGUAGES[0];
+
+  return (
+    <div className="portal-shell">
+      <header className="topbar">
+        <div>
+          <span className="brand-eyebrow">
+            GCC Baqala App • Store &amp; Voice AI Simulator
+          </span>
+          <h1>Baqala Replenishment &amp; Upsell</h1>
+          <p>
+            Live Supabase store inventory (&lt; 4 days remaining alerts),
+            supplier volume-tier &amp; new-brand cross-sell upsells in AED + 5%
+            UAE VAT, and multilingual Gemini AI voice simulator.
+          </p>
+        </div>
+
+        <div className="compliance-strip">
+          <Link href="/" className="nav-link">
+            Supplier Portal
+          </Link>
+          <Link href="/store" className="nav-link nav-link-active">
+            Baqala Store &amp; AI Sim
+          </Link>
+          <span className="pill pill-green">Store: Supabase Live</span>
+          <span className="pill pill-green">AED + 5% VAT</span>
+        </div>
+      </header>
+
+      {/* Store Selector Bar */}
+      <section className="store-toolbar" aria-label="Store Selector">
+        <div className="store-select-group">
+          <label htmlFor="storeSelector" style={{ fontWeight: 700, fontSize: 13 }}>
+            Select Baqala:
+          </label>
+          <select
+            id="storeSelector"
+            value={data.selectedStore.id}
+            disabled={loadingStore}
+            onChange={(e) => refreshStore(e.target.value)}
+          >
+            {data.stores.map((store) => (
+              <option key={store.id} value={store.id}>
+                {store.name} ({store.emirate})
+              </option>
+            ))}
+          </select>
+          <span className="pill">
+            Owner: {data.selectedStore.ownerName} • {data.selectedStore.phoneE164}
+          </span>
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <span
+            className={`pill ${
+              lowStockItems.length > 0 ? "" : "pill-green"
+            }`}
+          >
+            Low Stock (&lt; 4d): {lowStockItems.length} SKUs
+          </span>
+          <span className="pill pill-green">
+            Active Promos: {data.promotions.length}
+          </span>
+        </div>
+      </section>
+
+      <main className="store-layout">
+        {/* Left Column: Inventory + Promotions + Cart + Recent Orders */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          {/* 1. Store Inventory & Low-Stock Alerts */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">
+                  Store Inventory &amp; Daily Demand
+                </h2>
+                <p className="card-subtitle">
+                  SKUs with under 4 days remaining trigger replenishment alerts.
+                </p>
+              </div>
+            </div>
+
+            <div className="form-stack">
+              {data.inventory.map((item) => (
+                <div
+                  key={item.id}
+                  className={`inv-row ${item.isLowStock ? "inv-row-low" : ""}`}
+                >
+                  <div style={{ flex: "1 1 220px" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <strong>{item.nameEn}</strong>
+                      {item.isNewLaunch ? (
+                        <span className="badge-cross-sell">New Launch</span>
+                      ) : item.isLowStock ? (
+                        <span className="badge-low">
+                          Low Stock • {item.daysRemaining}d left
+                        </span>
+                      ) : (
+                        <span className="badge-ok">
+                          {item.daysRemaining}d cover
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: "var(--text-muted)",
+                        marginTop: 4,
+                      }}
+                    >
+                      Stock: <strong>{item.currentStockQty} {item.unitLabel}</strong>{" "}
+                      • Demand: {item.avgDailySalesQty}/{item.unitLabel}/day •{" "}
+                      {formatAed(item.unitPriceAed)}/{item.unitLabel}
+                    </div>
+                  </div>
+
+                  {item.recommendedOrderQty > 0 && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={() =>
+                        addInventoryItemToCart(item, item.recommendedOrderQty)
+                      }
+                    >
+                      + Order {item.recommendedOrderQty} {item.unitLabel}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* 2. Active Supplier Volume-Tier & Cross-Sell Promos */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">
+                  Active Supplier Upsells &amp; Cross-Sells
+                </h2>
+                <p className="card-subtitle">
+                  Detected directly from Supabase `supplier_promotions`. Click
+                  Accept Upsell to update your cart with deterministic AED + 5%
+                  VAT pricing.
+                </p>
+              </div>
+            </div>
+
+            <div className="offer-list">
+              {data.promotions.map((promo) => {
+                const isCrossSell =
+                  promo.promoType === PROMO_TYPES.NEW_BRAND_BONUS;
+                const impact =
+                  !isCrossSell && promo.targetPromoQty > promo.triggerMinQty
+                    ? calculateTierPromotionImpact({
+                        unitPriceAed: promo.unitPriceAed,
+                        triggerQty: promo.triggerMinQty,
+                        promoQty: promo.targetPromoQty,
+                        discountPct: promo.discountPct,
+                      })
+                    : null;
+
+                const inCartWithPromo = cart.some(
+                  (c) => c.promotionId === promo.id
+                );
+
+                return (
+                  <article key={promo.id} className="offer-card">
+                    <div className="offer-top">
+                      <div>
+                        <span
+                          className={
+                            isCrossSell ? "badge-cross-sell" : "badge-ok"
+                          }
+                        >
+                          {isCrossSell
+                            ? "NEW BRAND CROSS-SELL"
+                            : "VOLUME TIER UPSELL"}
+                        </span>
+                        <h3 className="offer-title" style={{ marginTop: 6 }}>
+                          {promo.skuName}
+                        </h3>
+                        <div className="offer-supplier">
+                          {promo.supplierName} — {promo.pitchHintEn}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn-inline"
+                        onClick={() => acceptPromotionUpsell(promo)}
+                      >
+                        {inCartWithPromo ? "Accepted ✓" : "Accept Upsell"}
+                      </button>
+                    </div>
+
+                    <div className="offer-metrics">
+                      <div className="metric-item">
+                        <span>Target Qty</span>
+                        <strong>
+                          {promo.targetPromoQty} {promo.unitLabel}
+                        </strong>
+                      </div>
+                      <div className="metric-item">
+                        <span>Discount</span>
+                        <strong>{promo.discountPct}% off</strong>
+                      </div>
+                      <div className="metric-item">
+                        <span>Unit Price</span>
+                        <strong>{formatAed(promo.unitPriceAed)}</strong>
+                      </div>
+                      <div className="metric-item">
+                        <span>Promo Total (incl. 5% VAT)</span>
+                        <strong>
+                          {impact
+                            ? formatAed(impact.promoTierOrder.totalAed)
+                            : formatAed(
+                                calculateCartTotals([
+                                  {
+                                    skuId: promo.skuId,
+                                    skuName: promo.skuName,
+                                    unitLabel: promo.unitLabel,
+                                    qty: promo.targetPromoQty,
+                                    unitPriceAed: promo.unitPriceAed,
+                                    discountPct: promo.discountPct,
+                                    promotionId: promo.id,
+                                  },
+                                ]).totalAed
+                              )}
+                        </strong>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 3. Cart Summary (Deterministic AED + 5% VAT) */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Order Cart (AED + 5% UAE VAT)</h2>
+                <p className="card-subtitle">
+                  Calculated deterministically in integer fils and saved to
+                  PostgreSQL `orders` &amp; `order_items`.
+                </p>
+              </div>
+            </div>
+
+            {cart.length === 0 ? (
+              <p className="card-subtitle">
+                Cart is empty. Add a low-stock SKU or click{" "}
+                <strong>Accept Upsell</strong> above.
+              </p>
+            ) : (
+              <div className="form-stack">
+                {cartSummary.lines.map((line) => (
+                  <div key={line.skuId} className="inv-row">
+                    <div>
+                      <strong>{line.skuName}</strong>
+                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                        {line.qty} {line.unitLabel} ×{" "}
+                        {formatAed(line.unitPriceAed)}
+                        {line.discountPct > 0
+                          ? ` (-${line.discountPct}% / -${formatAed(
+                              line.discountAed
+                            )})`
+                          : ""}
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                      }}
+                    >
+                      <strong>{formatAed(line.netLineAed)}</strong>
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => removeFromCart(line.skuId)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                <div className="preview-box">
+                  <div className="preview-line">
+                    <span>Gross Subtotal</span>
+                    <strong>{formatAed(cartSummary.grossSubtotalAed)}</strong>
+                  </div>
+                  <div className="preview-line">
+                    <span>Supplier Discounts</span>
+                    <strong>-{formatAed(cartSummary.discountAed)}</strong>
+                  </div>
+                  <div className="preview-line">
+                    <span>Net Taxable Subtotal</span>
+                    <strong>{formatAed(cartSummary.netSubtotalAed)}</strong>
+                  </div>
+                  <div className="preview-line">
+                    <span>UAE VAT (5%)</span>
+                    <strong>{formatAed(cartSummary.vatAed)}</strong>
+                  </div>
+                  <div className="preview-total">
+                    <span>Grand Total</span>
+                    <span>{formatAed(cartSummary.totalAed)}</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={placingOrder}
+                  onClick={handleConfirmCartOrder}
+                >
+                  {placingOrder
+                    ? "Saving Order to Supabase..."
+                    : `Confirm Order (${formatAed(cartSummary.totalAed)})`}
+                </button>
+              </div>
+            )}
+
+            {orderError && (
+              <div className="alert alert-error" style={{ marginTop: 10 }}>
+                {orderError}
+              </div>
+            )}
+            {orderMessage && (
+              <div className="alert alert-success" style={{ marginTop: 10 }}>
+                {orderMessage}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right Column: Live Gemini AI Voice Simulator + Recent Orders */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Test Live Gemini AI Agent</h2>
+                <p className="card-subtitle">
+                  Interactive multilingual voice simulator powered by{" "}
+                  <code>/api/voice-sim</code> with zero LLM math &amp; UAE TDRA
+                  compliance.
+                </p>
+              </div>
+            </div>
+
+            {/* TDRA Opt-in & Calling Hours Controls */}
+            <div className="preview-box" style={{ marginBottom: 14 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  marginBottom: 8,
+                }}
+              >
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={data.selectedStore.voiceOptIn}
+                    onChange={handleToggleVoiceOptIn}
+                  />
+                  TDRA Voice Call Opt-In (`voice_opt_in`)
+                </label>
+
+                <select
+                  aria-label="Simulate GST Calling Hour"
+                  value={simulatedGstHour === null ? "live" : String(simulatedGstHour)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSimulatedGstHour(val === "live" ? null : Number(val));
+                  }}
+                  style={{
+                    padding: "5px 8px",
+                    borderRadius: 6,
+                    border: "1px solid var(--border)",
+                    fontSize: 12,
+                  }}
+                >
+                  <option value="live">Clock: Live GST</option>
+                  <option value="10">Test 10:00 GST (Allowed)</option>
+                  <option value="21">Test 21:00 GST (TDRA Blocked)</option>
+                </select>
+              </div>
+
+              <div
+                className={`alert ${
+                  liveTdraStatus.allowed ? "alert-success" : "alert-error"
+                }`}
+              >
+                {liveTdraStatus.reason}
+              </div>
+            </div>
+
+            {/* Language Selector */}
+            <div style={{ marginBottom: 12 }}>
+              <div
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  marginBottom: 6,
+                  color: "var(--text-muted)",
+                }}
+              >
+                Agent Spoken Language:
+              </div>
+              <div className="lang-pills">
+                {VOICE_LANGUAGES.map((lang) => (
+                  <button
+                    key={lang.code}
+                    type="button"
+                    className={`lang-pill ${
+                      voiceLang === lang.code ? "lang-pill-active" : ""
+                    }`}
+                    onClick={() => handleSelectLanguage(lang.code)}
+                  >
+                    {lang.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={callingAgent}
+              onClick={() => sendVoiceTurn()}
+              style={{ marginBottom: 10 }}
+            >
+              {callingAgent
+                ? "Gemini AI Agent Running Tools..."
+                : messages.length === 0
+                ? `Start AI Replenishment Call (${activeLangMeta.code.toUpperCase()})`
+                : "Ask Agent to Re-Check Stock & Promos"}
+            </button>
+
+            {/* Browser Mic (SpeechRecognition) + Voice Audio Reply (speechSynthesis) */}
+            <div className="voice-controls-bar">
+              <button
+                type="button"
+                className={`btn-mic ${isListening ? "btn-mic-listening" : ""}`}
+                disabled={callingAgent || !speechSupported}
+                onPointerDown={handleMicPointerDown}
+                onPointerUp={handleMicPointerUp}
+                onClick={handleMicClick}
+                title={`Web Speech API (${activeLangMeta.speechLocale})`}
+              >
+                {isListening
+                  ? `Listening (${activeLangMeta.speechLocale}) — Tap/Release to Send`
+                  : `Hold / Click to Speak (${activeLangMeta.speechLocale})`}
+              </button>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={voiceAudioReply}
+                    disabled={!ttsSupported}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setVoiceAudioReply(next);
+                      if (!next) stopSpeaking();
+                    }}
+                  />
+                  Voice Audio Reply
+                </label>
+
+                {isSpeaking && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={stopSpeaking}
+                  >
+                    Stop Audio
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {!speechSupported && (
+              <div className="card-subtitle" style={{ marginBottom: 8 }}>
+                Microphone speech-to-text requires Chrome or Edge Web Speech
+                API; you can still type or use quick replies below.
+              </div>
+            )}
+
+            {isListening && (
+              <div className="voice-interim-pill">
+                <strong>Listening ({activeLangMeta.speechLocale}):</strong>{" "}
+                {interimTranscript || "Speak now (e.g. 'confirm order')..."}
+              </div>
+            )}
+
+            {voiceError && (
+              <div className="alert alert-error" style={{ marginBottom: 10 }}>
+                {voiceError}
+              </div>
+            )}
+
+            {/* Conversation Transcript */}
+            <div
+              className="chat-box"
+              dir={voiceLang === "ar" ? "rtl" : "ltr"}
+            >
+              {messages.length === 0 ? (
+                <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
+                  Click <strong>Start AI Replenishment Call</strong> or{" "}
+                  <strong>Hold / Click to Speak</strong> to talk with Gemini in{" "}
+                  {activeLangMeta.label} ({activeLangMeta.speechLocale}). Saying{" "}
+                  <em>&ldquo;confirm order&rdquo;</em> persists your current cart
+                  to Supabase.
+                </div>
+              ) : (
+                messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`chat-bubble ${
+                      msg.role === "user"
+                        ? "chat-bubble-user"
+                        : "chat-bubble-assistant"
+                    }`}
+                  >
+                    <div style={{ whiteSpace: "pre-wrap" }}>{msg.text}</div>
+                    {msg.role === "assistant" && ttsSupported && (
+                      <div style={{ marginTop: 6 }}>
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          style={{ fontSize: 11, padding: "2px 7px" }}
+                          onClick={() =>
+                            speakReply(msg.text, activeLangMeta.speechLocale)
+                          }
+                        >
+                          Replay Voice ({activeLangMeta.speechLocale})
+                        </button>
+                      </div>
+                    )}
+                    {msg.toolTrace && msg.toolTrace.length > 0 && (
+                      <div style={{ marginTop: 6 }}>
+                        {msg.toolTrace.map((t, idx) => (
+                          <span key={`${msg.id}-${idx}`} className="tool-trace-chip">
+                            Tool: {t.tool}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Quick Reply & Input */}
+            <div style={{ marginTop: 10 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={callingAgent}
+                  onClick={() => sendVoiceTurn(activeLangMeta.sampleConfirm)}
+                  style={{ fontSize: 12 }}
+                >
+                  Quick Reply: &ldquo;{activeLangMeta.sampleConfirm}&rdquo;
+                </button>
+                {cart.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={callingAgent}
+                    onClick={() => sendVoiceTurn("confirm order")}
+                    style={{ fontSize: 12 }}
+                  >
+                    Voice Confirm Cart ({formatAed(cartSummary.totalAed)})
+                  </button>
+                )}
+              </div>
+
+              <form
+                className="chat-input-row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (chatInput.trim()) {
+                    sendVoiceTurn(chatInput.trim());
+                  }
+                }}
+              >
+                <input
+                  type="text"
+                  dir={voiceLang === "ar" ? "rtl" : "ltr"}
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder="Reply as the baqala store owner..."
+                />
+                <button
+                  type="submit"
+                  className="btn-inline"
+                  disabled={callingAgent || !chatInput.trim()}
+                >
+                  Send
+                </button>
+              </form>
+            </div>
+          </section>
+
+          {/* Confirmed Orders Persisted in Supabase */}
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">
+                  Recent Confirmed Orders ({data.recentOrders.length})
+                </h2>
+                <p className="card-subtitle">
+                  Live rows from Supabase `orders` &amp; `order_items`.
+                </p>
+              </div>
+            </div>
+
+            {data.recentOrders.length === 0 ? (
+              <p className="card-subtitle">
+                No orders yet for {data.selectedStore.name}. Confirm from the
+                cart or via the Voice AI simulator.
+              </p>
+            ) : (
+              <div className="form-stack">
+                {data.recentOrders.map((order) => (
+                  <div key={order.id} className="offer-card">
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div>
+                        <span className="status-badge status-active">
+                          {order.sourceChannel} • {order.status}
+                        </span>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: "var(--text-muted)",
+                            marginTop: 4,
+                          }}
+                        >
+                          Order #{order.id.slice(0, 8)}
+                        </div>
+                      </div>
+                      <strong style={{ fontSize: 16 }}>
+                        {formatAed(order.totalAed)}
+                      </strong>
+                    </div>
+
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: "var(--text-muted)",
+                        marginTop: 8,
+                      }}
+                    >
+                      {order.items
+                        .map(
+                          (it) =>
+                            `${it.qty} ${it.unitLabel} ${it.skuName}${
+                              it.discountAed > 0
+                                ? ` (-${formatAed(it.discountAed)})`
+                                : ""
+                            }`
+                        )
+                        .join(" • ")}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: "var(--text-muted)",
+                        marginTop: 4,
+                      }}
+                    >
+                      Subtotal: {formatAed(order.subtotalAed)} • Discount: -
+                      {formatAed(order.discountAed)} • 5% VAT:{" "}
+                      {formatAed(order.vatAed)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+    </div>
+  );
+}

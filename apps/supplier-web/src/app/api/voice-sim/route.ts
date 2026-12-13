@@ -1,0 +1,1032 @@
+import { NextResponse } from "next/server";
+import { PROMO_TYPES } from "@/lib/catalog";
+import {
+  calculateCartTotals,
+  calculateLinePricing,
+  calculateTierPromotionImpact,
+  formatAed,
+} from "@/lib/pricing";
+import {
+  CreateOrderItemRequest,
+  StoreDashboardData,
+  StoreOrderView,
+  SupportedVoiceLanguage,
+  createConfirmedStoreOrder,
+  getStoreDashboardData,
+} from "@/lib/storeService";
+import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
+import { evaluateTdraCompliance } from "@/lib/tdra";
+
+export const dynamic = "force-dynamic";
+
+interface ChatTurnInput {
+  role: "user" | "assistant";
+  text: string;
+}
+
+interface ToolTraceEntry {
+  tool: string;
+  args: Record<string, unknown>;
+  result: Record<string, unknown>;
+}
+
+const LANGUAGE_LABELS: Record<SupportedVoiceLanguage, string> = {
+  hi: "Hindi (Devanagari or natural Hinglish spoken clearly for a UAE baqala owner)",
+  ml: "Malayalam (natural spoken Malayalam for a Kerala-origin UAE baqala owner)",
+  ar: "Arabic (Gulf / UAE Arabic dialect)",
+  en: "English (clear, polite UAE B2B trade English)",
+};
+
+const GEMINI_TOOLS = [
+  {
+    functionDeclarations: [
+      {
+        name: "search_catalog",
+        description:
+          "Queries the live Supabase `skus` table (with store stock and active promotions) by keyword, brand, or category. ALWAYS call this BEFORE mentioning any product name, brand, or stock availability.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            query: {
+              type: "STRING",
+              description:
+                "Search keyword (e.g., 'water', 'rice', 'sugar', 'oil', 'tea', 'karak') or empty string for all SKUs.",
+            },
+          },
+          required: ["query"],
+        },
+      },
+      {
+        name: "check_low_stock",
+        description:
+          "Fetches live Supabase store inventory items with < 4 days of stock remaining, recommended order quantities, and active supplier volume-tier and new-brand cross-sell promos.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            storeId: {
+              type: "STRING",
+              description: "UUID of the selected baqala store.",
+            },
+          },
+          required: ["storeId"],
+        },
+      },
+      {
+        name: "calculate_supplier_volume_upsell",
+        description:
+          "Deterministically computes AED gross subtotal, supplier discount, net subtotal, 5% UAE VAT, and grand total for a requested SKU quantity and any matching supplier volume-tier upsell or new-brand cross-sell.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            skuIdOrName: {
+              type: "STRING",
+              description:
+                "SKU UUID, skuCode (e.g., SUGAR-1KG), or SKU name (e.g., Fine White Sugar 1kg).",
+            },
+            requestedQty: {
+              type: "INTEGER",
+              description: "Requested baseline order quantity.",
+            },
+          },
+          required: ["skuIdOrName", "requestedQty"],
+        },
+      },
+      {
+        name: "add_items_to_cart",
+        description:
+          "Adds or updates one or multiple SKUs in the store owner's Order Cart in a single turn (for example when the user says 'add both' or 'add sugar and oil'). Returns updated deterministic AED + 5% UAE VAT cart totals.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            items: {
+              type: "ARRAY",
+              description: "One or more SKUs to add to the Order Cart.",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  skuIdOrName: {
+                    type: "STRING",
+                    description:
+                      "SKU UUID, skuCode, or product name from search_catalog or check_low_stock.",
+                  },
+                  qty: {
+                    type: "INTEGER",
+                    description:
+                      "Quantity to add (defaults to recommended/promo qty if omitted).",
+                  },
+                  usePromoTier: {
+                    type: "BOOLEAN",
+                    description:
+                      "Set true when stepping up to an active supplier volume-tier or cross-sell promo qty.",
+                  },
+                },
+                required: ["skuIdOrName"],
+              },
+            },
+          },
+          required: ["items"],
+        },
+      },
+      {
+        name: "confirm_replenishment_order",
+        description:
+          "Writes a confirmed baqala replenishment order into Supabase PostgreSQL `orders` and `order_items` tables after the store owner agrees to place the order.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            items: {
+              type: "ARRAY",
+              description: "Line items to confirm in the order.",
+              items: {
+                type: "OBJECT",
+                properties: {
+                  skuId: {
+                    type: "STRING",
+                    description: "Authoritative SKU UUID from check_low_stock.",
+                  },
+                  qty: {
+                    type: "INTEGER",
+                    description: "Confirmed integer quantity.",
+                  },
+                  promotionId: {
+                    type: "STRING",
+                    description:
+                      "Optional supplier_promotions UUID if promo tier applies.",
+                  },
+                },
+                required: ["skuId", "qty"],
+              },
+            },
+          },
+          required: ["items"],
+        },
+      },
+      {
+        name: "confirm_current_cart",
+        description:
+          "Confirms and persists the store owner's exact current Order Cart (already added in the UI) into Supabase PostgreSQL `orders` and `order_items`. Use this whenever the user says 'confirm order' or asks to submit their current cart.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            note: {
+              type: "STRING",
+              description: "Optional confirmation note.",
+            },
+          },
+        },
+      },
+    ],
+  },
+];
+
+function buildCurrentCartSnapshot(
+  storeData: StoreDashboardData,
+  cartItems: CreateOrderItemRequest[]
+) {
+  if (!cartItems || cartItems.length === 0) {
+    return null;
+  }
+
+  const lines = cartItems
+    .map((ci) => {
+      const sku =
+        storeData.catalogSkus.find((item) => item.skuId === ci.skuId) ??
+        storeData.inventory.find((item) => item.skuId === ci.skuId);
+      if (!sku || ci.qty <= 0) return null;
+      const matchingPromos = storeData.promotions
+        .filter((p) => p.skuId === sku.skuId)
+        .sort((a, b) => b.discountPct - a.discountPct);
+      const explicitPromo = ci.promotionId
+        ? matchingPromos.find((p) => p.id === ci.promotionId)
+        : undefined;
+      const qualifyingPromo =
+        explicitPromo && ci.qty >= explicitPromo.targetPromoQty
+          ? explicitPromo
+          : matchingPromos.find((p) => ci.qty >= p.targetPromoQty);
+
+      return {
+        skuId: sku.skuId,
+        skuName: sku.nameEn,
+        unitLabel: sku.unitLabel,
+        qty: Math.round(ci.qty),
+        unitPriceAed: sku.unitPriceAed,
+        discountPct: qualifyingPromo ? qualifyingPromo.discountPct : 0,
+        promotionId: qualifyingPromo ? qualifyingPromo.id : null,
+        platformCommissionPct: qualifyingPromo
+          ? qualifyingPromo.platformCommissionPct
+          : 0,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  if (lines.length === 0) return null;
+  return calculateCartTotals(lines);
+}
+
+function buildSystemInstruction(
+  storeData: StoreDashboardData,
+  language: SupportedVoiceLanguage,
+  cartItems: CreateOrderItemRequest[]
+): string {
+  const { selectedStore } = storeData;
+  const cartSummary = buildCurrentCartSnapshot(storeData, cartItems);
+  const cartContext = cartSummary
+    ? [
+        `CURRENT UI ORDER CART (ready to confirm if the user says "confirm order"):`,
+        ...cartSummary.lines.map(
+          (l) =>
+            `- ${l.qty} ${l.unitLabel} ${l.skuName} (skuId: ${l.skuId}, discount: ${l.discountPct}%, net: ${formatAed(l.netLineAed)})`
+        ),
+        `- Cart Grand Total (incl. 5% UAE VAT): ${formatAed(cartSummary.totalAed)}`,
+      ].join("\n")
+    : `CURRENT UI ORDER CART: Empty.`;
+
+  const catalogContext = [
+    `LIVE SUPPLIER CATALOG & 1-MONTH WAREHOUSE STOCK (ONLY quote or offer SKUs from this list — NEVER invent brands like Masafi or Royal Basmati):`,
+    ...(storeData.catalogSkus.length > 0
+      ? storeData.catalogSkus
+      : storeData.inventory
+    ).map((item) => {
+      const inv = storeData.inventory.find((i) => i.skuId === item.skuId);
+      const storeNote = inv
+        ? `store stock: ${inv.currentStockQty} ${item.unitLabel}, ${inv.daysRemaining}d cover${inv.isLowStock ? ", LOW STOCK" : ""}`
+        : `available from wholesaler`;
+      return `- ${item.brand} ${item.nameEn} [code: ${item.skuCode}, skuId: ${item.skuId}] — ${formatAed(item.unitPriceAed)}/${item.unitLabel} | warehouse_stock_qty: ${item.warehouseStockQty} ${item.unitLabel} (${storeNote})`;
+    }),
+  ].join("\n");
+
+  return [
+    `You are the GCC Baqala Voice AI Replenishment Agent calling "${selectedStore.name}" (${selectedStore.area}, ${selectedStore.emirate}).`,
+    `Store ID: ${selectedStore.id}. Owner: ${selectedStore.ownerName}.`,
+    `LANGUAGE REQUIREMENT: Respond ONLY in ${LANGUAGE_LABELS[language]}. Keep replies concise (2-5 short sentences) as if speaking on a phone call.`,
+    ``,
+    catalogContext,
+    ``,
+    cartContext,
+    ``,
+    `STRICT COMPLIANCE RULES:`,
+    `1. CATALOG GROUNDING: Always call \`search_catalog\` BEFORE mentioning any product name, brand, or stock status. Only quote brands and SKUs returned by \`search_catalog\` / \`check_low_stock\` — NEVER invent brands like Masafi or Royal Basmati.`,
+    `2. CURRENCY & TAX: All prices are strictly in AED. UAE VAT is 5% on the net discounted subtotal.`,
+    `3. ZERO LLM MATH: NEVER calculate prices, discount amounts, savings, 5% VAT, or totals in your head. You MUST call \`calculate_supplier_volume_upsell\` or \`add_items_to_cart\` before quoting any price or discount, and speak ONLY the exact quantities and AED figures returned by the tool.`,
+    `4. MULTI-ITEM CART ("add both"): When the store owner says "add both" or asks to add multiple items, call \`add_items_to_cart\` with all requested SKUs in a single call, then read back the updated AED cart total.`,
+    `5. PROACTIVE PITCHING: Mention low-stock items (< 4 days remaining), pitch any VOLUME_TIER step-up (e.g. 80 -> 100 kg Sugar) and any NEW_BRAND_BONUS cross-sell promo.`,
+    `6. ORDER CONFIRMATION:`,
+    `   - If the user says "confirm order" (in any language) and the CURRENT UI ORDER CART is non-empty, immediately call \`confirm_current_cart\` to persist it to Supabase.`,
+    `   - If the user specifies particular items/quantities to confirm immediately, call \`confirm_replenishment_order\`.`,
+    `   - When confirmed, read back the exact Order ID and AED total returned by the tool.`,
+  ].join("\n");
+}
+
+function findMatchingInventoryOrPromo(
+  storeData: StoreDashboardData,
+  skuIdOrName: string
+) {
+  const needle = skuIdOrName.trim().toLowerCase();
+  const invMatch = storeData.inventory.find(
+    (item) =>
+      item.skuId.toLowerCase() === needle ||
+      item.skuCode.toLowerCase() === needle ||
+      item.nameEn.toLowerCase().includes(needle) ||
+      `${item.brand} ${item.nameEn}`.toLowerCase().includes(needle)
+  );
+  if (invMatch) return invMatch;
+
+  const invCodeMatch = storeData.inventory.find((item) =>
+    needle.includes(item.skuCode.toLowerCase())
+  );
+  if (invCodeMatch) return invCodeMatch;
+
+  const catalogMatch = storeData.catalogSkus.find(
+    (item) =>
+      item.skuId.toLowerCase() === needle ||
+      item.skuCode.toLowerCase() === needle ||
+      item.nameEn.toLowerCase().includes(needle) ||
+      `${item.brand} ${item.nameEn}`.toLowerCase().includes(needle)
+  );
+  if (catalogMatch) {
+    return {
+      ...catalogMatch,
+      recommendedOrderQty: 10,
+    };
+  }
+
+  return undefined;
+}
+
+async function executeSimTool(params: {
+  name: string;
+  args: Record<string, unknown>;
+  storeData: StoreDashboardData;
+  workingCart: CreateOrderItemRequest[];
+  onCartUpdated: () => void;
+  onOrderCreated: (order: StoreOrderView, fromCart: boolean) => void;
+}): Promise<Record<string, unknown>> {
+  const { name, args, storeData, workingCart, onCartUpdated, onOrderCreated } =
+    params;
+
+  if (name === "search_catalog") {
+    const query = String(args.query ?? "").trim().toLowerCase();
+    const supabase = getSupabaseAdminClient();
+    let liveSkus: Array<Record<string, unknown>> = [];
+
+    if (supabase) {
+      const { data, error } = await supabase
+        .from("skus")
+        .select(
+          "id, barcode, name_en, name_ar, brand, category, unit_label, base_unit_price_aed, is_new_launch, warehouse_stock_qty"
+        )
+        .eq("active", true)
+        .order("name_en", { ascending: true });
+      if (!error && data) {
+        liveSkus = data as Array<Record<string, unknown>>;
+      }
+    }
+
+    const filtered = (
+      liveSkus.length > 0
+        ? liveSkus.map((s) => {
+            const inv = storeData.inventory.find(
+              (i) => i.skuId === String(s.id)
+            );
+            const promos = storeData.promotions.filter(
+              (p) => p.skuId === String(s.id)
+            );
+            const warehouseStockQty = Number(s.warehouse_stock_qty ?? 0);
+            return {
+              skuId: String(s.id),
+              skuCode: inv?.skuCode ?? String(s.barcode ?? s.id),
+              brand: String(s.brand),
+              nameEn: String(s.name_en),
+              category: String(s.category),
+              unitLabel: String(s.unit_label),
+              unitPriceAed: Number(s.base_unit_price_aed),
+              isNewLaunch: Boolean(s.is_new_launch),
+              warehouse_stock_qty: warehouseStockQty,
+              warehouseStockQty,
+              inStoreStockQty: inv?.currentStockQty ?? 0,
+              daysRemaining: inv?.daysRemaining ?? null,
+              isLowStock: inv?.isLowStock ?? false,
+              recommendedOrderQty: inv?.recommendedOrderQty ?? 0,
+              activePromotions: promos.map((p) => ({
+                promotionId: p.id,
+                promoType: p.promoType,
+                triggerMinQty: p.triggerMinQty,
+                targetPromoQty: p.targetPromoQty,
+                discountPct: p.discountPct,
+                pitchHintEn: p.pitchHintEn,
+              })),
+            };
+          })
+        : storeData.catalogSkus.map((sku) => {
+            const inv = storeData.inventory.find((i) => i.skuId === sku.skuId);
+            return {
+              skuId: sku.skuId,
+              skuCode: sku.skuCode,
+              brand: sku.brand,
+              nameEn: sku.nameEn,
+              category: sku.category,
+              unitLabel: sku.unitLabel,
+              unitPriceAed: sku.unitPriceAed,
+              isNewLaunch: sku.isNewLaunch,
+              warehouse_stock_qty: sku.warehouseStockQty,
+              warehouseStockQty: sku.warehouseStockQty,
+              inStoreStockQty: inv?.currentStockQty ?? 0,
+              daysRemaining: inv?.daysRemaining ?? null,
+              isLowStock: inv?.isLowStock ?? false,
+              recommendedOrderQty: inv?.recommendedOrderQty ?? 0,
+              activePromotions: storeData.promotions
+                .filter((p) => p.skuId === sku.skuId)
+                .map((p) => ({
+                  promotionId: p.id,
+                  promoType: p.promoType,
+                  triggerMinQty: p.triggerMinQty,
+                  targetPromoQty: p.targetPromoQty,
+                  discountPct: p.discountPct,
+                  pitchHintEn: p.pitchHintEn,
+                })),
+            };
+          })
+    ).filter((item) => {
+      if (!query) return true;
+      const haystack =
+        `${item.brand} ${item.nameEn} ${item.category} ${item.skuCode}`.toLowerCase();
+      return query
+        .split(/\s+/)
+        .some((token) => token.length > 0 && haystack.includes(token));
+    });
+
+    return {
+      ok: true,
+      query,
+      matchCount: filtered.length,
+      matches: filtered,
+      groundingRule:
+        "ONLY mention brands and SKUs present in `matches`. If matchCount is 0, clearly state that no matching SKU exists in the catalog.",
+    };
+  }
+
+  if (name === "add_items_to_cart") {
+    const rawItems = Array.isArray(args.items) ? args.items : [];
+    const addedItems: Array<Record<string, unknown>> = [];
+
+    for (const entry of rawItems) {
+      const rec = entry as Record<string, unknown>;
+      const matched = findMatchingInventoryOrPromo(
+        storeData,
+        String(rec.skuIdOrName ?? "")
+      );
+      if (!matched) continue;
+
+      const promos = storeData.promotions
+        .filter((p) => p.skuId === matched.skuId)
+        .sort((a, b) => b.discountPct - a.discountPct);
+      const usePromoTier = Boolean(rec.usePromoTier);
+      const topPromo = promos[0];
+
+      const rawQty = Number(rec.qty ?? 0);
+      const qty =
+        Number.isFinite(rawQty) && rawQty > 0
+          ? Math.round(rawQty)
+          : usePromoTier && topPromo
+          ? topPromo.targetPromoQty
+          : matched.recommendedOrderQty > 0
+          ? matched.recommendedOrderQty
+          : topPromo
+          ? topPromo.targetPromoQty
+          : 10;
+
+      const qualifyingPromo = promos.find((p) => qty >= p.targetPromoQty);
+
+      const nextLine: CreateOrderItemRequest = {
+        skuId: matched.skuId,
+        qty,
+        promotionId: qualifyingPromo ? qualifyingPromo.id : null,
+      };
+
+      const existingIdx = workingCart.findIndex(
+        (c) => c.skuId === matched.skuId
+      );
+      if (existingIdx >= 0) {
+        workingCart[existingIdx] = nextLine;
+      } else {
+        workingCart.push(nextLine);
+      }
+
+      addedItems.push({
+        skuId: matched.skuId,
+        skuName: matched.nameEn,
+        qty,
+        unitLabel: matched.unitLabel,
+        discountPct: qualifyingPromo ? qualifyingPromo.discountPct : 0,
+      });
+    }
+
+    if (addedItems.length === 0) {
+      return {
+        ok: false,
+        error: "No matching SKUs found in live catalog to add to cart.",
+      };
+    }
+
+    onCartUpdated();
+    const updatedCartSummary = buildCurrentCartSnapshot(storeData, workingCart);
+
+    return {
+      ok: true,
+      addedItems,
+      updatedCartSummary,
+    };
+  }
+
+  if (name === "check_low_stock") {
+    const lowStock = storeData.inventory
+      .filter((item) => item.isLowStock)
+      .map((item) => {
+        const promos = storeData.promotions.filter(
+          (p) => p.skuId === item.skuId
+        );
+        return {
+          skuId: item.skuId,
+          skuCode: item.skuCode,
+          nameEn: item.nameEn,
+          unitLabel: item.unitLabel,
+          unitPriceAed: item.unitPriceAed,
+          currentStockQty: item.currentStockQty,
+          avgDailySalesQty: item.avgDailySalesQty,
+          daysRemaining: item.daysRemaining,
+          recommendedOrderQty: item.recommendedOrderQty,
+          matchingPromotions: promos.map((p) => ({
+            promotionId: p.id,
+            promoType: p.promoType,
+            triggerMinQty: p.triggerMinQty,
+            targetPromoQty: p.targetPromoQty,
+            discountPct: p.discountPct,
+            pitchHintEn: p.pitchHintEn,
+          })),
+        };
+      });
+
+    const crossSellPromos = storeData.promotions
+      .filter((p) => p.promoType === PROMO_TYPES.NEW_BRAND_BONUS)
+      .map((p) => ({
+        promotionId: p.id,
+        skuId: p.skuId,
+        skuCode: p.skuCode,
+        skuName: p.skuName,
+        unitLabel: p.unitLabel,
+        unitPriceAed: p.unitPriceAed,
+        targetPromoQty: p.targetPromoQty,
+        discountPct: p.discountPct,
+        pitchHintEn: p.pitchHintEn,
+      }));
+
+    return {
+      ok: true,
+      currency: "AED",
+      vatRate: 0.05,
+      storeName: storeData.selectedStore.name,
+      lowStockItems: lowStock,
+      allCatalogSkus: storeData.inventory.map((item) => ({
+        skuId: item.skuId,
+        skuCode: item.skuCode,
+        brand: item.brand,
+        nameEn: item.nameEn,
+        unitLabel: item.unitLabel,
+        unitPriceAed: item.unitPriceAed,
+        currentStockQty: item.currentStockQty,
+        daysRemaining: item.daysRemaining,
+        isLowStock: item.isLowStock,
+      })),
+      newBrandCrossSells: crossSellPromos,
+    };
+  }
+
+  if (name === "calculate_supplier_volume_upsell") {
+    const target = findMatchingInventoryOrPromo(
+      storeData,
+      String(args.skuIdOrName ?? "")
+    );
+    if (!target) {
+      return {
+        ok: false,
+        error: `SKU '${String(args.skuIdOrName ?? "")}' not found in store inventory.`,
+      };
+    }
+
+    const requestedQty = Math.max(1, Math.round(Number(args.requestedQty ?? 1)));
+    const matchingPromos = storeData.promotions
+      .filter((p) => p.skuId === target.skuId)
+      .sort((a, b) => a.targetPromoQty - b.targetPromoQty);
+
+    const alreadyQualified = [...matchingPromos]
+      .reverse()
+      .find((p) => requestedQty >= p.targetPromoQty);
+
+    const requestedOrder = calculateLinePricing(
+      requestedQty,
+      target.unitPriceAed,
+      alreadyQualified ? alreadyQualified.discountPct : 0
+    );
+
+    const stepUpPromo =
+      matchingPromos.find(
+        (p) =>
+          requestedQty >= p.triggerMinQty && requestedQty < p.targetPromoQty
+      ) ?? matchingPromos.find((p) => requestedQty < p.targetPromoQty);
+
+    if (!stepUpPromo) {
+      return {
+        ok: true,
+        currency: "AED",
+        vatRate: 0.05,
+        skuId: target.skuId,
+        skuName: target.nameEn,
+        unitLabel: target.unitLabel,
+        requestedOrder,
+        upsellAvailable: false,
+      };
+    }
+
+    const impact = calculateTierPromotionImpact({
+      unitPriceAed: target.unitPriceAed,
+      triggerQty: requestedQty,
+      promoQty: stepUpPromo.targetPromoQty,
+      discountPct: stepUpPromo.discountPct,
+    });
+
+    return {
+      ok: true,
+      currency: "AED",
+      vatRate: 0.05,
+      skuId: target.skuId,
+      skuName: target.nameEn,
+      unitLabel: target.unitLabel,
+      upsellAvailable: true,
+      promotionId: stepUpPromo.id,
+      promoType: stepUpPromo.promoType,
+      supplierName: stepUpPromo.supplierName,
+      pitchHintEn: stepUpPromo.pitchHintEn,
+      exactQuoteSummary: `Requested ${requestedQty} ${target.unitLabel}: ${formatAed(impact.baselineTriggerOrder.totalAed)} (incl. 5% VAT). Promo tier ${stepUpPromo.targetPromoQty} ${target.unitLabel} (${stepUpPromo.discountPct}% off): ${formatAed(impact.promoTierOrder.totalAed)} (incl. 5% VAT).`,
+      baselineRequestedOrder: impact.baselineTriggerOrder,
+      promoTierOrder: impact.promoTierOrder,
+      extraUnitsAdded: impact.extraUnitsAdded,
+      supplierDiscountFundedAed: impact.supplierDiscountFundedAed,
+      incrementalTotalWithVatAed: impact.incrementalTotalWithVatAed,
+    };
+  }
+
+  if (name === "confirm_current_cart") {
+    if (!workingCart || workingCart.length === 0) {
+      return {
+        ok: false,
+        error: "The UI Order Cart is currently empty.",
+      };
+    }
+
+    const result = await createConfirmedStoreOrder({
+      storeId: storeData.selectedStore.id,
+      sourceChannel: "VOICE_AGENT",
+      items: workingCart,
+    });
+
+    onOrderCreated(result.order, true);
+
+    return {
+      ok: true,
+      orderId: result.order.id,
+      status: result.order.status,
+      sourceChannel: result.order.sourceChannel,
+      currency: "AED",
+      subtotalAed: result.order.subtotalAed,
+      discountAed: result.order.discountAed,
+      vatAed: result.order.vatAed,
+      totalAed: result.order.totalAed,
+      items: result.order.items,
+    };
+  }
+
+  if (name === "confirm_replenishment_order") {
+    const rawItems = Array.isArray(args.items) ? args.items : [];
+    let mappedItems = rawItems
+      .map((entry) => {
+        const rec = entry as Record<string, unknown>;
+        const rawSku = String(rec.skuId ?? "");
+        const matched = findMatchingInventoryOrPromo(storeData, rawSku);
+        const skuId = matched?.skuId ?? rawSku;
+        const qty = Math.round(Number(rec.qty ?? 0));
+        const promotionId = rec.promotionId ? String(rec.promotionId) : null;
+        if (!skuId || qty <= 0) return null;
+        return { skuId, qty, promotionId };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    let usedCartFallback = false;
+    if (mappedItems.length === 0 && workingCart.length > 0) {
+      mappedItems = workingCart.map((ci) => ({
+        skuId: ci.skuId,
+        qty: Math.round(ci.qty),
+        promotionId: ci.promotionId ?? null,
+      }));
+      usedCartFallback = true;
+    }
+
+    if (mappedItems.length === 0) {
+      return {
+        ok: false,
+        error: "No valid order items provided for confirmation.",
+      };
+    }
+
+    const result = await createConfirmedStoreOrder({
+      storeId: storeData.selectedStore.id,
+      sourceChannel: "VOICE_AGENT",
+      items: mappedItems,
+    });
+
+    onOrderCreated(result.order, usedCartFallback);
+
+    return {
+      ok: true,
+      orderId: result.order.id,
+      status: result.order.status,
+      sourceChannel: result.order.sourceChannel,
+      currency: "AED",
+      subtotalAed: result.order.subtotalAed,
+      discountAed: result.order.discountAed,
+      vatAed: result.order.vatAed,
+      totalAed: result.order.totalAed,
+      items: result.order.items,
+    };
+  }
+
+  return { ok: false, error: `Unknown tool: ${name}` };
+}
+
+const GEMINI_TIMEOUT_MS = 15_000;
+const MAX_TOOL_ROUNDS = 2;
+
+async function callGeminiGenerateContent(params: {
+  apiKey: string;
+  systemInstruction: string;
+  contents: Array<Record<string, unknown>>;
+  allowToolCalls: boolean;
+}) {
+  const modelsToTry = [
+    process.env.GEMINI_SIM_MODEL?.trim(),
+    "gemini-3.5-flash-lite",
+  ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
+
+  let lastStatus = 500;
+  let lastErrorText = "Gemini API request failed.";
+
+  for (const model of modelsToTry) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+      params.apiKey
+    )}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: params.systemInstruction }] },
+          contents: params.contents,
+          tools: GEMINI_TOOLS,
+          toolConfig: {
+            functionCallingConfig: {
+              mode: params.allowToolCalls ? "AUTO" : "NONE",
+            },
+          },
+          generationConfig: {
+            temperature: 0.3,
+            ...(model.includes("lite")
+              ? {}
+              : { thinkingConfig: { thinkingBudget: 0 } }),
+          },
+        }),
+      });
+
+      if (res.ok) {
+        return (await res.json()) as Record<string, unknown>;
+      }
+
+      lastStatus = res.status;
+      lastErrorText = await res.text();
+      // Fallback automatically to the next model on HTTP 429 (quota) or 404 (not found).
+      if (res.status === 429 || res.status === 404) {
+        console.warn(
+          `[voice-sim] Model ${model} returned HTTP ${res.status}; trying fallback.`
+        );
+        continue;
+      }
+
+      throw new Error(`Gemini API error (${res.status}): ${lastErrorText}`);
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        throw new Error(
+          `Gemini API (${model}) timed out after ${GEMINI_TIMEOUT_MS / 1000}s.`
+        );
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const finalErr = new Error(
+    lastStatus === 429
+      ? `Gemini API rate/quota limit exceeded (HTTP 429) across ${modelsToTry.join(", ")}. Check your AI Studio quota or billing.`
+      : `Gemini API unavailable (HTTP ${lastStatus}): ${lastErrorText}`
+  ) as Error & { statusCode?: number };
+  finalErr.statusCode = lastStatus === 429 ? 429 : 500;
+  throw finalErr;
+}
+
+export async function POST(request: Request) {
+  try {
+    const body = (await request.json()) as {
+      storeId?: string;
+      language?: SupportedVoiceLanguage;
+      messages?: ChatTurnInput[];
+      overrideGstHour?: number | null;
+      cart?: CreateOrderItemRequest[];
+    };
+
+    const storeId = String(body.storeId ?? "").trim();
+    if (!storeId) {
+      return NextResponse.json(
+        { error: "storeId is required." },
+        { status: 400 }
+      );
+    }
+
+    const language: SupportedVoiceLanguage =
+      body.language === "ar" ||
+      body.language === "hi" ||
+      body.language === "ml" ||
+      body.language === "en"
+        ? body.language
+        : "en";
+
+    const storeData = await getStoreDashboardData(storeId);
+    const tdraStatus = evaluateTdraCompliance({
+      storeName: storeData.selectedStore.name,
+      voiceOptIn: storeData.selectedStore.voiceOptIn,
+      overrideGstHour: body.overrideGstHour ?? null,
+    });
+
+    // Hard UAE TDRA compliance gate before invoking Gemini AI.
+    if (!tdraStatus.allowed) {
+      return NextResponse.json(
+        {
+          error: tdraStatus.reason,
+          tdraStatus,
+        },
+        { status: 403 }
+      );
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey || apiKey.includes("your-gemini-api-key")) {
+      return NextResponse.json(
+        {
+          error: "GEMINI_API_KEY is not configured in apps/supplier-web/.env.",
+          tdraStatus,
+        },
+        { status: 500 }
+      );
+    }
+
+    const cartItems: CreateOrderItemRequest[] = Array.isArray(body.cart)
+      ? body.cart
+          .map((ci) => ({
+            skuId: String(ci.skuId ?? ""),
+            qty: Number(ci.qty ?? 0),
+            promotionId: ci.promotionId ? String(ci.promotionId) : null,
+          }))
+          .filter((ci) => ci.skuId && ci.qty > 0)
+      : [];
+
+    const history = Array.isArray(body.messages) ? body.messages : [];
+    const contents: Array<Record<string, unknown>> =
+      history.length > 0
+        ? history.map((m) => ({
+            role: m.role === "assistant" ? "model" : "user",
+            parts: [{ text: m.text }],
+          }))
+        : [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: "Start the outbound replenishment call now: check our low stock, quote exact AED + 5% VAT totals, and pitch any volume-tier or new-brand cross-sell offer.",
+                },
+              ],
+            },
+          ];
+
+    const systemInstruction = buildSystemInstruction(
+      storeData,
+      language,
+      cartItems
+    );
+    const workingCart: CreateOrderItemRequest[] = [...cartItems];
+    const toolTrace: ToolTraceEntry[] = [];
+    let createdOrder: StoreOrderView | null = null;
+    let cartConfirmed = false;
+    let cartUpdated = false;
+    let finalReply = "";
+
+    // Cap tool-calling rounds at MAX_TOOL_ROUNDS (2), then force a final text synthesis turn.
+    for (let step = 0; step <= MAX_TOOL_ROUNDS; step++) {
+      const responseJson = await callGeminiGenerateContent({
+        apiKey,
+        systemInstruction,
+        contents,
+        allowToolCalls: step < MAX_TOOL_ROUNDS,
+      });
+
+      const candidates = Array.isArray(responseJson.candidates)
+        ? (responseJson.candidates as Array<Record<string, unknown>>)
+        : [];
+      const content = candidates[0]?.content as
+        | { parts?: Array<Record<string, unknown>> }
+        | undefined;
+      const parts = Array.isArray(content?.parts) ? content!.parts : [];
+
+      const functionCalls = parts.filter((p) => Boolean(p.functionCall));
+      if (functionCalls.length === 0) {
+        finalReply = parts
+          .map((p) => (typeof p.text === "string" ? p.text : ""))
+          .join("\n")
+          .trim();
+        break;
+      }
+
+      // Append the model's functionCall turn
+      contents.push({ role: "model", parts });
+
+      // Execute all requested backend tools deterministically
+      const responseParts: Array<Record<string, unknown>> = [];
+      for (const part of functionCalls) {
+        const fc = part.functionCall as {
+          name?: string;
+          args?: Record<string, unknown>;
+        };
+        const fnName = String(fc.name ?? "");
+        const fnArgs = (fc.args ?? {}) as Record<string, unknown>;
+
+        const result = await executeSimTool({
+          name: fnName,
+          args: fnArgs,
+          storeData,
+          workingCart,
+          onCartUpdated: () => {
+            cartUpdated = true;
+          },
+          onOrderCreated: (order, fromCart) => {
+            createdOrder = order;
+            if (fromCart || workingCart.length > 0) {
+              cartConfirmed = true;
+            }
+          },
+        });
+
+        toolTrace.push({
+          tool: fnName,
+          args: fnArgs,
+          result,
+        });
+
+        responseParts.push({
+          functionResponse: {
+            name: fnName,
+            response: { output: result },
+          },
+        });
+      }
+
+      contents.push({ role: "user", parts: responseParts });
+    }
+
+    if (!finalReply) {
+      if (createdOrder) {
+        const confirmedOrder = createdOrder as StoreOrderView;
+        finalReply = `Order ${confirmedOrder.id} confirmed for ${formatAed(
+          confirmedOrder.totalAed
+        )} (including 5% UAE VAT).`;
+      } else {
+        finalReply =
+          "Replenishment check complete. Please confirm if you would like me to submit the order.";
+      }
+    }
+
+    const updatedCartSnapshot =
+      cartUpdated && !createdOrder
+        ? buildCurrentCartSnapshot(storeData, workingCart)
+        : null;
+
+    const updatedCart = updatedCartSnapshot
+      ? updatedCartSnapshot.lines.map((line) => ({
+          skuId: line.skuId,
+          skuName: line.skuName,
+          unitLabel: line.unitLabel,
+          qty: line.qty,
+          unitPriceAed: line.unitPriceAed,
+          discountPct: line.discountPct,
+          promotionId: line.promotionId,
+          platformCommissionPct: line.promotionId ? 2.5 : 0,
+        }))
+      : null;
+
+    return NextResponse.json({
+      reply: finalReply,
+      language,
+      tdraStatus,
+      toolTrace,
+      createdOrder,
+      cartConfirmed,
+      updatedCart,
+    });
+  } catch (err) {
+    const statusCode =
+      typeof err === "object" &&
+      err !== null &&
+      "statusCode" in err &&
+      typeof (err as { statusCode?: unknown }).statusCode === "number"
+        ? (err as { statusCode: number }).statusCode
+        : 500;
+    const message =
+      err instanceof Error
+        ? err.message
+        : typeof err === "object" && err !== null
+        ? JSON.stringify(err)
+        : String(err);
+    console.error("[voice-sim] Error:", err);
+    return NextResponse.json({ error: message }, { status: statusCode });
+  }
+}
