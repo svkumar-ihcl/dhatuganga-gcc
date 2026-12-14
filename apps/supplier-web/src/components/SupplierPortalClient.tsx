@@ -241,7 +241,7 @@ export function SupplierPortalClient({
         </div>
 
         <div className="compliance-strip">
-          <PortalNav activePath="/" sessionUser={sessionUser} />
+          <PortalNav activePath="/supplier" sessionUser={sessionUser} />
           <input
             ref={csvInputRef}
             type="file"

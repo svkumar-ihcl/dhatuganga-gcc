@@ -28,7 +28,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("app_users")
       .select("*")
       .ilike("email", email)
@@ -36,6 +36,31 @@ export async function POST(request: Request) {
 
     if (error) {
       throw error;
+    }
+
+    // Auto-seed supplier@dhatuganga.shop if missing on a fresh database
+    if (!data && email === "supplier@dhatuganga.shop") {
+      const { data: firstSup } = await supabase
+        .from("suppliers")
+        .select("id")
+        .limit(1)
+        .maybeSingle();
+      const { data: createdSupUser, error: seedErr } = await supabase
+        .from("app_users")
+        .insert({
+          email: "supplier@dhatuganga.shop",
+          full_name: "Al Khaleej Wholesale Partner",
+          phone_e164: "+971501112233",
+          role: "supplier",
+          supplier_id: firstSup?.id ? String(firstSup.id) : null,
+          preferred_code_switch: "hinglish",
+          active: true,
+        })
+        .select("*")
+        .single();
+      if (!seedErr && createdSupUser) {
+        data = createdSupUser;
+      }
     }
 
     if (!data) {

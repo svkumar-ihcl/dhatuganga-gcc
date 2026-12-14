@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireApiRole } from "@/lib/auth";
 import { findSkuByCode } from "@/lib/catalog";
 import { calculateTierPromotionImpact } from "@/lib/pricing";
 import {
@@ -10,6 +11,11 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const auth = await requireApiRole(["supplier", "superadmin"]);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   const { promotions, skus, storageMode, storageError } =
     await listVolumePromotions();
   return NextResponse.json({
@@ -23,6 +29,11 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireApiRole(["supplier", "superadmin"]);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const body = (await request.json()) as Record<string, unknown>;
 

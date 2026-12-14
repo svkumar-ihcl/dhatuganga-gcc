@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireApiRole } from "@/lib/auth";
 import {
   SupportedVoiceLanguage,
   getStoreDashboardData,
@@ -9,10 +10,19 @@ import { evaluateTdraCompliance } from "@/lib/tdra";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const auth = await requireApiRole(["store_owner", "superadmin"]);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const { searchParams } = new URL(request.url);
-    const storeId = searchParams.get("storeId") ?? undefined;
-    const data = await getStoreDashboardData(storeId);
+    const requestedStoreId = searchParams.get("storeId") ?? undefined;
+    const effectiveStoreId =
+      auth.session.role === "store_owner"
+        ? auth.session.storeId ?? undefined
+        : requestedStoreId;
+    const data = await getStoreDashboardData(effectiveStoreId);
     return NextResponse.json(data);
   } catch (err) {
     const message =
@@ -22,6 +32,11 @@ export async function GET(request: Request) {
 }
 
 export async function PATCH(request: Request) {
+  const auth = await requireApiRole(["store_owner", "superadmin"]);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const body = (await request.json()) as {
       storeId?: string;

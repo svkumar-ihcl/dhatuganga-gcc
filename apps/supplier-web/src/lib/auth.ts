@@ -81,3 +81,23 @@ export async function getServerSession(): Promise<SessionUser | null> {
   const raw = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   return verifySessionToken(raw);
 }
+
+export async function requireApiRole(
+  allowedRoles: AppUserRole[]
+): Promise<
+  | { ok: true; session: SessionUser }
+  | { ok: false; status: 401 | 403; error: string }
+> {
+  const session = await getServerSession();
+  if (!session) {
+    return { ok: false, status: 401, error: "Authentication required." };
+  }
+  if (!allowedRoles.includes(session.role)) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Forbidden: requires ${allowedRoles.join(" or ")} role.`,
+    };
+  }
+  return { ok: true, session };
+}

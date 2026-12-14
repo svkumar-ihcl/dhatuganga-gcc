@@ -1,16 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 
-export default function LoginPage() {
+function LoginFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const nextParam = searchParams.get("next");
+
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  async function signInWithEmail(targetEmail: string) {
+  async function signInWithEmail(
+    targetEmail: string,
+    preferredDestination?: string
+  ) {
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -29,13 +35,18 @@ export default function LoginPage() {
         throw new Error(payload.error ?? "Login failed.");
       }
 
-      if (payload.user.role === "superadmin") {
-        router.push("/superadmin");
-      } else if (payload.user.role === "store_owner") {
-        router.push("/admin");
-      } else {
-        router.push("/");
-      }
+      const roleDefault =
+        payload.user.role === "superadmin"
+          ? "/superadmin"
+          : payload.user.role === "supplier"
+          ? "/supplier"
+          : "/admin";
+
+      const destination =
+        preferredDestination ||
+        (nextParam && nextParam.startsWith("/") ? nextParam : roleDefault);
+
+      router.push(destination);
       router.refresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Login failed.");
@@ -45,15 +56,15 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="portal-shell" style={{ maxWidth: 540, paddingTop: 48 }}>
+    <div className="portal-shell" style={{ maxWidth: 560, paddingTop: 48 }}>
       <div className="card">
-        <span className="brand-eyebrow">Dhatuganga GCC • Role Access</span>
+        <span className="brand-eyebrow">Dhatuganga GCC • Partner Sign In</span>
         <h1 style={{ margin: "12px 0 6px", fontSize: 26 }}>
           Sign In to Portal
         </h1>
         <p className="card-subtitle" style={{ marginBottom: 18 }}>
-          Sign in with your Superadmin or Store Owner email to access RBAC
-          dashboards.
+          Sign in with your Wholesaler, Store Owner, or Superadmin email to
+          access your role-protected workspace.
         </p>
 
         <form
@@ -73,7 +84,7 @@ export default function LoginPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="e.g. salim@almadinamart.ae"
+              placeholder="e.g. supplier@dhatuganga.shop or salim@almadinamart.ae"
             />
           </div>
 
@@ -99,40 +110,79 @@ export default function LoginPage() {
               marginBottom: 10,
             }}
           >
-            Quick Demo Account Switcher
+            Instant Partner Access
           </div>
           <div className="form-stack">
             <button
               type="button"
               className="btn-ghost"
               disabled={loading}
-              onClick={() => signInWithEmail("admin@dhatuganga.shop")}
+              onClick={() =>
+                signInWithEmail("supplier@dhatuganga.shop", "/supplier")
+              }
               style={{ textAlign: "left", padding: "10px 12px" }}
             >
-              <strong>Superadmin</strong> — admin@dhatuganga.shop (/superadmin)
+              <strong>Wholesaler / Distributor</strong> —
+              supplier@dhatuganga.shop (/supplier)
             </button>
             <button
               type="button"
               className="btn-ghost"
               disabled={loading}
-              onClick={() => signInWithEmail("salim@almadinamart.ae")}
+              onClick={() =>
+                signInWithEmail("salim@almadinamart.ae", "/admin")
+              }
               style={{ textAlign: "left", padding: "10px 12px" }}
             >
-              <strong>Store Owner (Al Madina Mini Mart)</strong> —
+              <strong>Store Owner Admin (Al Madina Mini Mart)</strong> —
               salim@almadinamart.ae (/admin)
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={loading}
+              onClick={() =>
+                signInWithEmail("salim@almadinamart.ae", "/store")
+              }
+              style={{ textAlign: "left", padding: "10px 12px" }}
+            >
+              <strong>Store Replenishment &amp; Voice AI</strong> —
+              salim@almadinamart.ae (/store)
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={loading}
+              onClick={() =>
+                signInWithEmail("admin@dhatuganga.shop", "/superadmin")
+              }
+              style={{ textAlign: "left", padding: "10px 12px" }}
+            >
+              <strong>Superadmin</strong> — admin@dhatuganga.shop (/superadmin)
             </button>
           </div>
         </div>
 
         <div style={{ marginTop: 16, fontSize: 13 }}>
           <Link href="/" className="nav-link">
-            Back to Supplier Portal
-          </Link>{" "}
-          <Link href="/store" className="nav-link">
-            Baqala Voice Sim
+            Back to Home
           </Link>
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="portal-shell" style={{ maxWidth: 560, paddingTop: 48 }}>
+          <div className="card">Loading sign-in...</div>
+        </div>
+      }
+    >
+      <LoginFormContent />
+    </Suspense>
   );
 }

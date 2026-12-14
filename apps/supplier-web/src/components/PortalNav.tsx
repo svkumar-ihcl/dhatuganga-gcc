@@ -6,7 +6,7 @@ import { useState } from "react";
 import type { SessionUser } from "@/lib/auth";
 
 interface PortalNavProps {
-  activePath: "/" | "/store" | "/admin" | "/superadmin";
+  activePath: "/" | "/supplier" | "/store" | "/admin" | "/superadmin";
   sessionUser: SessionUser | null;
 }
 
@@ -25,38 +25,63 @@ export function PortalNav({ activePath, sessionUser }: PortalNavProps) {
     }
   }
 
+  const canAccessSupplier =
+    sessionUser?.role === "supplier" || sessionUser?.role === "superadmin";
+  const canAccessStore =
+    sessionUser?.role === "store_owner" || sessionUser?.role === "superadmin";
+  const canAccessSuperadmin = sessionUser?.role === "superadmin";
+
   return (
     <div className="compliance-strip">
       <Link
         href="/"
         className={`nav-link ${activePath === "/" ? "nav-link-active" : ""}`}
       >
-        Supplier Portal
+        Home
       </Link>
-      <Link
-        href="/store"
-        className={`nav-link ${
-          activePath === "/store" ? "nav-link-active" : ""
-        }`}
-      >
-        Store &amp; Voice Sim
-      </Link>
-      <Link
-        href="/admin"
-        className={`nav-link ${
-          activePath === "/admin" ? "nav-link-active" : ""
-        }`}
-      >
-        Store Admin
-      </Link>
-      <Link
-        href="/superadmin"
-        className={`nav-link ${
-          activePath === "/superadmin" ? "nav-link-active" : ""
-        }`}
-      >
-        Superadmin
-      </Link>
+
+      {canAccessSupplier && (
+        <Link
+          href="/supplier"
+          className={`nav-link ${
+            activePath === "/supplier" ? "nav-link-active" : ""
+          }`}
+        >
+          Supplier Portal
+        </Link>
+      )}
+
+      {canAccessStore && (
+        <>
+          <Link
+            href="/store"
+            className={`nav-link ${
+              activePath === "/store" ? "nav-link-active" : ""
+            }`}
+          >
+            Store &amp; Voice AI
+          </Link>
+          <Link
+            href="/admin"
+            className={`nav-link ${
+              activePath === "/admin" ? "nav-link-active" : ""
+            }`}
+          >
+            Store Admin
+          </Link>
+        </>
+      )}
+
+      {canAccessSuperadmin && (
+        <Link
+          href="/superadmin"
+          className={`nav-link ${
+            activePath === "/superadmin" ? "nav-link-active" : ""
+          }`}
+        >
+          Superadmin
+        </Link>
+      )}
 
       {sessionUser ? (
         <>

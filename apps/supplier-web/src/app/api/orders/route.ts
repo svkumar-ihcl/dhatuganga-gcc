@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireApiRole } from "@/lib/auth";
 import {
   CreateOrderItemRequest,
   createConfirmedStoreOrder,
@@ -7,6 +8,11 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  const auth = await requireApiRole(["store_owner", "superadmin"]);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const body = (await request.json()) as {
       storeId?: string;

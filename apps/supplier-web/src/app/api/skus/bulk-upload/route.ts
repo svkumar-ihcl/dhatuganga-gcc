@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireApiRole } from "@/lib/auth";
 import { listSkus } from "@/lib/promotionsStore";
 import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
 
@@ -58,6 +59,11 @@ function parseCsvRows(csvText: string): Array<Record<string, string>> {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireApiRole(["supplier", "superadmin"]);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const contentType = request.headers.get("content-type") ?? "";
     let csvText = "";

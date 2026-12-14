@@ -1,10 +1,16 @@
 import { NextResponse } from "next/server";
+import { requireApiRole } from "@/lib/auth";
 import { togglePromotionStatus } from "@/lib/promotionsStore";
 
 export async function PATCH(
   request: Request,
   context: { params: { id: string } }
 ) {
+  const auth = await requireApiRole(["supplier", "superadmin"]);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
   try {
     const body = (await request.json()) as { isActive?: unknown };
     if (typeof body.isActive !== "boolean") {
