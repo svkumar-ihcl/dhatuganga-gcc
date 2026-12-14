@@ -11,6 +11,7 @@ export interface SessionUser {
   fullName: string;
   role: AppUserRole;
   storeId: string | null;
+  supplierId?: string | null;
   preferredCodeSwitch: string;
   exp: number;
 }

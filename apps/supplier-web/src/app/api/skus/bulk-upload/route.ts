@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireApiRole } from "@/lib/auth";
-import { listSkus } from "@/lib/promotionsStore";
 import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
+import { resolveActiveSupplierId } from "@/lib/supplierService";
 
 export const dynamic = "force-dynamic";
 
@@ -67,6 +67,7 @@ export async function POST(request: Request) {
   try {
     const contentType = request.headers.get("content-type") ?? "";
     let csvText = "";
+    let requestedSupplierId: string | null = null;
 
     if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
@@ -78,9 +79,17 @@ export async function POST(request: Request) {
         );
       }
       csvText = await file.text();
+      const supField = formData.get("supplierId");
+      if (typeof supField === "string") requestedSupplierId = supField;
     } else {
-      const body = (await request.json()) as { csvText?: unknown };
+      const body = (await request.json()) as {
+        csvText?: unknown;
+        supplierId?: string;
+      };
       csvText = typeof body.csvText === "string" ? body.csvText : "";
+      if (typeof body.supplierId === "string") {
+        requestedSupplierId = body.supplierId;
+      }
     }
 
     if (!csvText.trim()) {
@@ -99,25 +108,10 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: suppliersData, error: supErr } = await supabase
-      .from("suppliers")
-      .select("id, company_name");
-    if (supErr) throw supErr;
-
-    const supplierList = (suppliersData ?? []) as Array<{
-      id: string;
-      company_name: string;
-    }>;
-    const supplierByName = new Map(
-      supplierList.map((s) => [s.company_name.trim().toLowerCase(), s.id])
+    const activeSupplierId = await resolveActiveSupplierId(
+      auth.session,
+      requestedSupplierId
     );
-    const defaultSupplierId = supplierList[0]?.id;
-    if (!defaultSupplierId) {
-      return NextResponse.json(
-        { error: "No suppliers exist in Supabase to attach SKUs to." },
-        { status: 400 }
-      );
-    }
 
     const withBarcode: Array<Record<string, unknown>> = [];
     const withoutBarcode: Array<Record<string, unknown>> = [];
@@ -150,10 +144,8 @@ export async function POST(request: Request) {
         );
       }
 
-      const supplierName = (r.supplier_name || "").trim().toLowerCase();
-      const supplierId =
-        (supplierName ? supplierByName.get(supplierName) : undefined) ??
-        defaultSupplierId;
+      // Strictly lock uploaded SKUs to activeSupplierId
+      const supplierId = activeSupplierId;
 
       const barcode = (r.barcode || "").trim();
       const payload = {
@@ -195,12 +187,34 @@ export async function POST(request: Request) {
       if (insertErr) throw insertErr;
     }
 
-    const { skus } = await listSkus();
+    const { data: supplierSkus, error: listErr } = await supabase
+      .from("skus")
+      .select(
+        "id, supplier_id, barcode, name_en, name_ar, brand, category, unit_label, base_unit_price_aed, vat_rate, is_new_launch, active, warehouse_stock_qty"
+      )
+      .eq("supplier_id", activeSupplierId)
+      .order("name_en", { ascending: true });
+    if (listErr) throw listErr;
 
     return NextResponse.json({
       ok: true,
       upsertedCount: withBarcode.length + withoutBarcode.length,
-      skus,
+      skus: (supplierSkus ?? []).map((r) => ({
+        id: String(r.id),
+        supplierId: String(r.supplier_id),
+        skuCode: String(r.barcode ?? r.id),
+        barcode: String(r.barcode ?? ""),
+        nameEn: String(r.name_en),
+        nameAr: String(r.name_ar ?? r.name_en),
+        brand: String(r.brand),
+        category: String(r.category),
+        unitLabel: String(r.unit_label),
+        unitPriceAed: Number(r.base_unit_price_aed ?? 0),
+        vatRate: Number(r.vat_rate ?? 0.05),
+        isNewLaunch: Boolean(r.is_new_launch),
+        active: Boolean(r.active),
+        warehouseStockQty: Number(r.warehouse_stock_qty ?? 0),
+      })),
     });
   } catch (err) {
     const message =

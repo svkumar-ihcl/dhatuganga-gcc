@@ -1,13 +1,17 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { PortalNav } from "@/components/PortalNav";
-import { SupplierPortalClient } from "@/components/SupplierPortalClient";
 import { getServerSession } from "@/lib/auth";
-import { listVolumePromotions } from "@/lib/promotionsStore";
+import { getSupplierDashboardData } from "@/lib/supplierService";
+import { SupplierPortalClient } from "./SupplierPortalClient";
 
 export const dynamic = "force-dynamic";
 
-export default async function SupplierPortalPage() {
+export default async function SupplierPortalPage({
+  searchParams,
+}: {
+  searchParams?: { supplierId?: string };
+}) {
   const sessionUser = await getServerSession();
   if (!sessionUser) {
     redirect("/login?next=/supplier");
@@ -27,9 +31,16 @@ export default async function SupplierPortalPage() {
           <div className="alert alert-error">
             Signed in as <strong>{sessionUser.email}</strong> ({sessionUser.role}).
             Only <code>supplier</code> or <code>superadmin</code> accounts can
-            manage promotions and bulk SKU uploads.
+            manage supplier catalogs, promotions, and dispatch orders.
           </div>
-          <div style={{ marginTop: 14, display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <div
+            style={{
+              marginTop: 14,
+              display: "flex",
+              gap: 10,
+              flexWrap: "wrap",
+            }}
+          >
             <Link href="/admin" className="nav-link nav-link-active">
               Go to Store Admin
             </Link>
@@ -45,15 +56,14 @@ export default async function SupplierPortalPage() {
     );
   }
 
-  const { promotions, skus, storageMode, storageError } =
-    await listVolumePromotions();
+  const initialDashboard = await getSupplierDashboardData(
+    sessionUser,
+    searchParams?.supplierId
+  );
 
   return (
     <SupplierPortalClient
-      initialPromotions={promotions}
-      skus={skus}
-      initialStorageMode={storageMode}
-      initialStorageError={storageError}
+      initialDashboard={initialDashboard}
       sessionUser={sessionUser}
     />
   );

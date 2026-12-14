@@ -90,6 +90,7 @@ export async function POST(request: Request) {
       fullName: String(data.full_name),
       role,
       storeId: data.store_id ? String(data.store_id) : null,
+      supplierId: data.supplier_id ? String(data.supplier_id) : null,
       preferredCodeSwitch: String(data.preferred_code_switch ?? "hinglish"),
     };
 
