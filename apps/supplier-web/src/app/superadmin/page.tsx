@@ -1,20 +1,16 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { getServerSession } from "@/lib/auth";
-import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
-import {
-  SuperadminClient,
-  type SuperadminStoreRow,
-  type SuperadminUserRow,
-} from "@/components/SuperadminClient";
 import { PortalNav } from "@/components/PortalNav";
+import { SuperadminClient } from "@/components/SuperadminClient";
+import { getServerSession } from "@/lib/auth";
+import { getSuperadminOverview } from "@/lib/superadminService";
 
 export const dynamic = "force-dynamic";
 
 export default async function SuperadminPage() {
   const session = await getServerSession();
   if (!session) {
-    redirect("/login");
+    redirect("/login?next=/superadmin");
   }
 
   if (session.role !== "superadmin") {
@@ -33,7 +29,7 @@ export default async function SuperadminPage() {
             Only <code>superadmin</code> accounts can access `/superadmin`.
           </div>
           <div style={{ marginTop: 14 }}>
-            <Link href="/login" className="nav-link">
+            <Link href="/login?next=/superadmin" className="nav-link">
               Switch Account
             </Link>
           </div>
@@ -42,35 +38,9 @@ export default async function SuperadminPage() {
     );
   }
 
-  const supabase = getSupabaseAdminClient();
-  let users: SuperadminUserRow[] = [];
-  let stores: SuperadminStoreRow[] = [];
-
-  if (supabase) {
-    const [{ data: uData }, { data: sData }] = await Promise.all([
-      supabase
-        .from("app_users")
-        .select(
-          "id, email, full_name, phone_e164, role, store_id, supplier_id, preferred_code_switch, active, created_at, stores(id, name, owner_name, emirate, area, phone_e164, preferred_language, voice_opt_in, next_order_number)"
-        )
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("stores")
-        .select(
-          "id, name, owner_name, emirate, area, phone_e164, preferred_language, voice_opt_in, next_order_number"
-        )
-        .order("name", { ascending: true }),
-    ]);
-
-    users = (uData ?? []) as unknown as SuperadminUserRow[];
-    stores = (sData ?? []) as unknown as SuperadminStoreRow[];
-  }
+  const overview = await getSuperadminOverview();
 
   return (
-    <SuperadminClient
-      sessionUser={session}
-      initialUsers={users}
-      initialStores={stores}
-    />
+    <SuperadminClient sessionUser={session} initialOverview={overview} />
   );
 }

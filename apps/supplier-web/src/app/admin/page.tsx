@@ -19,14 +19,21 @@ function isTodayInGst(isoDate: string): boolean {
   return formatter.format(new Date(isoDate)) === formatter.format(new Date());
 }
 
-export default async function StoreAdminPage() {
+export default async function StoreAdminPage({
+  searchParams,
+}: {
+  searchParams?: { storeId?: string };
+}) {
   const session = await getServerSession();
   if (!session) {
-    redirect("/login");
+    redirect("/login?next=/admin");
   }
 
   const supabase = getSupabaseAdminClient();
-  let targetStoreId = session.storeId;
+  let targetStoreId =
+    session.role === "superadmin" && searchParams?.storeId
+      ? searchParams.storeId
+      : session.storeId;
 
   if (!targetStoreId && session.role === "superadmin" && supabase) {
     const { data: firstStore } = await supabase

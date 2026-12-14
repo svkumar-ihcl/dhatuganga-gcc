@@ -921,3 +921,96 @@ body {
   font-size: 12px;
   color: var(--text-muted);
 }
+
+
+/* === CEO Executive Command Center (/superadmin) === */
+.exec-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 20px;
+}
+
+.exec-tab {
+  border: none;
+  background: transparent;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.exec-tab-active {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.exec-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-bottom: 18px;
+}
+
+@media (max-width: 900px) {
+  .exec-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.trend-bars {
+  display: grid;
+  grid-template-columns: repeat(14, minmax(0, 1fr));
+  gap: 6px;
+  align-items: end;
+  height: 150px;
+  padding-top: 12px;
+}
+
+.trend-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.trend-bar {
+  width: 100%;
+  min-height: 4px;
+  border-radius: 5px 5px 2px 2px;
+  background: linear-gradient(180deg, #10b981 0%, #0d6e4e 100%);
+}
+
+.trend-label {
+  font-size: 9px;
+  color: var(--text-muted);
+  writing-mode: horizontal-tb;
+  white-space: nowrap;
+}
+
+.share-row {
+  margin-bottom: 10px;
+}
+
+.share-track {
+  height: 8px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.share-fill {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 999px;
+}
