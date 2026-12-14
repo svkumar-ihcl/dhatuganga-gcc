@@ -1,0 +1,83 @@
+import crypto from "node:crypto";
+import { cookies } from "next/headers";
+
+export const SESSION_COOKIE_NAME = "dg_session";
+
+export type AppUserRole = "superadmin" | "store_owner" | "supplier";
+
+export interface SessionUser {
+  userId: string;
+  email: string;
+  fullName: string;
+  role: AppUserRole;
+  storeId: string | null;
+  preferredCodeSwitch: string;
+  exp: number;
+}
+
+function getSigningSecret(): string {
+  return (
+    process.env.SESSION_SECRET?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    "dhatuganga-local-dev-secret-key"
+  );
+}
+
+function toBase64Url(input: string): string {
+  return Buffer.from(input, "utf8").toString("base64url");
+}
+
+function fromBase64Url(input: string): string {
+  return Buffer.from(input, "base64url").toString("utf8");
+}
+
+export function signSessionToken(
+  user: Omit<SessionUser, "exp">,
+  ttlSeconds = 60 * 60 * 24 * 7
+): string {
+  const payload: SessionUser = {
+    ...user,
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  };
+  const encoded = toBase64Url(JSON.stringify(payload));
+  const sig = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(encoded)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifySessionToken(
+  token: string | undefined | null
+): SessionUser | null {
+  if (!token || !token.includes(".")) return null;
+  const [encoded, providedSig] = token.split(".");
+  if (!encoded || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(encoded)
+    .digest("base64url");
+
+  const a = Buffer.from(providedSig, "utf8");
+  const b = Buffer.from(expectedSig, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(fromBase64Url(encoded)) as SessionUser;
+    if (!parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export async function getServerSession(): Promise<SessionUser | null> {
+  const cookieStore = cookies();
+  const raw = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  return verifySessionToken(raw);
+}

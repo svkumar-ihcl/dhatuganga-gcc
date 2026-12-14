@@ -3,6 +3,8 @@ import { Type, type FunctionDeclaration } from "@google/genai";
 export const CHECK_LOW_STOCK_TOOL_NAME = "check_low_stock";
 export const CALCULATE_VOLUME_UPSELL_TOOL_NAME =
   "calculate_supplier_volume_upsell";
+export const CONFIRM_REPLENISHMENT_ORDER_TOOL_NAME =
+  "confirm_replenishment_order";
 
 export const voiceAgentToolDeclarations: FunctionDeclaration[] = [
   {
@@ -39,6 +41,29 @@ export const voiceAgentToolDeclarations: FunctionDeclaration[] = [
         },
       },
       required: ["skuCode", "requestedQty"],
+    },
+  },
+  {
+    name: CONFIRM_REPLENISHMENT_ORDER_TOOL_NAME,
+    description:
+      "Confirms a replenishment order and allocates a sequential per-store order number (1001+) via Supabase RPC allocate_store_order_number.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        storeId: {
+          type: Type.STRING,
+          description: "Store ID placing the order.",
+        },
+        skuCode: {
+          type: Type.STRING,
+          description: "SKU code being ordered (e.g., 'SUGAR-1KG').",
+        },
+        qty: {
+          type: Type.INTEGER,
+          description: "Confirmed order quantity.",
+        },
+      },
+      required: ["storeId", "skuCode", "qty"],
     },
   },
 ];

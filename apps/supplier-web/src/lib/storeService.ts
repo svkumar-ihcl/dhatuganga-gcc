@@ -91,9 +91,13 @@ export interface OrderItemView {
 
 export interface StoreOrderView {
   id: string;
+  storeOrderNumber: number;
   storeId: string;
   sourceChannel: string;
   status: string;
+  fulfillmentStatus: string;
+  customerName: string | null;
+  customerPhone: string | null;
   subtotalAed: number;
   discountAed: number;
   vatAed: number;
@@ -350,11 +354,11 @@ export async function getStoreDashboardData(
     supabase
       .from("orders")
       .select(
-        "id, store_id, source_channel, status, subtotal_aed, discount_aed, vat_aed, total_aed, platform_commission_aed, created_at, order_items(id, sku_id, promotion_id, qty, unit_price_aed, discount_aed, line_total_aed, skus(name_en, unit_label))"
+        "id, store_order_number, store_id, source_channel, status, fulfillment_status, customer_name, customer_phone, subtotal_aed, discount_aed, vat_aed, total_aed, platform_commission_aed, created_at, order_items(id, sku_id, promotion_id, qty, unit_price_aed, discount_aed, line_total_aed, skus(name_en, unit_label))"
       )
       .eq("store_id", selectedStore.id)
       .order("created_at", { ascending: false })
-      .limit(10),
+      .limit(15),
   ]);
 
   if (invErr) throw invErr;
@@ -486,9 +490,13 @@ export async function getStoreDashboardData(
 
     return {
       id: String(row.id),
+      storeOrderNumber: Number(row.store_order_number ?? 1001),
       storeId: String(row.store_id),
       sourceChannel: String(row.source_channel),
       status: String(row.status),
+      fulfillmentStatus: String(row.fulfillment_status ?? "confirmed"),
+      customerName: row.customer_name ? String(row.customer_name) : null,
+      customerPhone: row.customer_phone ? String(row.customer_phone) : null,
       subtotalAed: Number(row.subtotal_aed),
       discountAed: Number(row.discount_aed),
       vatAed: Number(row.vat_aed),
@@ -558,6 +566,8 @@ export async function createConfirmedStoreOrder(params: {
   storeId: string;
   sourceChannel: "APP" | "VOICE_AGENT" | "WHATSAPP";
   items: CreateOrderItemRequest[];
+  customerName?: string | null;
+  customerPhone?: string | null;
 }): Promise<{ order: StoreOrderView; summary: CartTotalsSummary }> {
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -638,13 +648,27 @@ export async function createConfirmedStoreOrder(params: {
 
   const summary = calculateCartTotals(cartInputs);
 
+  // Allocate sequential per-store order number (1001+) via Supabase RPC
+  const { data: allocatedNum, error: rpcErr } = await supabase.rpc(
+    "allocate_store_order_number",
+    { p_store_id: params.storeId }
+  );
+  if (rpcErr || allocatedNum == null) {
+    throw rpcErr ?? new Error("Failed to allocate sequential store order number.");
+  }
+  const storeOrderNumber = Number(allocatedNum);
+
   // Insert into `orders`
   const { data: orderRow, error: orderInsErr } = await supabase
     .from("orders")
     .insert({
       store_id: params.storeId,
+      store_order_number: storeOrderNumber,
       source_channel: params.sourceChannel,
       status: "CONFIRMED",
+      fulfillment_status: "confirmed",
+      customer_name: params.customerName ?? null,
+      customer_phone: params.customerPhone ?? null,
       subtotal_aed: summary.grossSubtotalAed,
       discount_aed: summary.discountAed,
       vat_aed: summary.vatAed,
@@ -724,9 +748,13 @@ export async function createConfirmedStoreOrder(params: {
     summary,
     order: {
       id: orderId,
+      storeOrderNumber: Number(orderRow.store_order_number ?? storeOrderNumber),
       storeId: String(orderRow.store_id),
       sourceChannel: String(orderRow.source_channel),
       status: String(orderRow.status),
+      fulfillmentStatus: String(orderRow.fulfillment_status ?? "confirmed"),
+      customerName: orderRow.customer_name ? String(orderRow.customer_name) : null,
+      customerPhone: orderRow.customer_phone ? String(orderRow.customer_phone) : null,
       subtotalAed: Number(orderRow.subtotal_aed),
       discountAed: Number(orderRow.discount_aed),
       vatAed: Number(orderRow.vat_aed),

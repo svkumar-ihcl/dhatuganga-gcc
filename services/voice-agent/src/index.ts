@@ -15,6 +15,7 @@ export {
 } from "./pricing/calculator.js";
 export { dispatchToolCall } from "./tools/handlers.js";
 export { startOutboundVoiceSession } from "./gemini/liveClient.js";
+export { sanitizeForSpeech } from "./gemini/speechSanitizer.js";
 
 async function runSelfCheck() {
   console.log("=== GCC Baqala Voice Agent — Deterministic Self-Check ===");

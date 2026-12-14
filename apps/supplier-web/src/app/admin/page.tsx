@@ -1,0 +1,106 @@
+import { redirect } from "next/navigation";
+import { getServerSession } from "@/lib/auth";
+import { aedToFils, filsToAed } from "@/lib/pricing";
+import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
+import {
+  StoreAdminClient,
+  type AdminOrderRow,
+} from "@/components/StoreAdminClient";
+
+export const dynamic = "force-dynamic";
+
+function isTodayInGst(isoDate: string): boolean {
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dubai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  return formatter.format(new Date(isoDate)) === formatter.format(new Date());
+}
+
+export default async function StoreAdminPage() {
+  const session = await getServerSession();
+  if (!session) {
+    redirect("/login");
+  }
+
+  const supabase = getSupabaseAdminClient();
+  let targetStoreId = session.storeId;
+
+  if (!targetStoreId && session.role === "superadmin" && supabase) {
+    const { data: firstStore } = await supabase
+      .from("stores")
+      .select("id")
+      .order("name", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    targetStoreId = firstStore?.id ? String(firstStore.id) : null;
+  }
+
+  let storeName = "Al Madina Mini Mart - Deira";
+  let storeMeta = "Dubai • UAE";
+  let orders: AdminOrderRow[] = [];
+
+  if (supabase && targetStoreId) {
+    const [{ data: store }, { data: orderRows }] = await Promise.all([
+      supabase
+        .from("stores")
+        .select("id, name, owner_name, emirate, area, phone_e164")
+        .eq("id", targetStoreId)
+        .maybeSingle(),
+      supabase
+        .from("orders")
+        .select(
+          "id, store_order_number, store_id, source_channel, status, fulfillment_status, customer_name, customer_phone, subtotal_aed, discount_aed, vat_aed, total_aed, created_at, order_items(id, sku_id, qty, unit_price_aed, discount_aed, line_total_aed, skus(name_en, brand, unit_label))"
+        )
+        .eq("store_id", targetStoreId)
+        .order("store_order_number", { ascending: false })
+        .order("created_at", { ascending: false }),
+    ]);
+
+    if (store) {
+      storeName = String(store.name);
+      storeMeta = `${String(store.area ?? "")}, ${String(store.emirate)} • ${String(
+        store.phone_e164
+      )}`;
+    }
+    orders = (orderRows ?? []) as unknown as AdminOrderRow[];
+  }
+
+  let revenueExclVatFils = 0;
+  let revenueInclVatFils = 0;
+  let activeTodayCount = 0;
+  let pendingFulfillmentCount = 0;
+
+  for (const o of orders) {
+    const subtotalFils = aedToFils(Number(o.subtotal_aed ?? 0));
+    const discountFils = aedToFils(Number(o.discount_aed ?? 0));
+    const totalFils = aedToFils(Number(o.total_aed ?? 0));
+    revenueExclVatFils += subtotalFils - discountFils;
+    revenueInclVatFils += totalFils;
+
+    if (o.created_at && isTodayInGst(String(o.created_at))) {
+      activeTodayCount++;
+    }
+    if (String(o.fulfillment_status ?? "confirmed") !== "delivered") {
+      pendingFulfillmentCount++;
+    }
+  }
+
+  return (
+    <StoreAdminClient
+      sessionUser={session}
+      storeName={storeName}
+      storeMeta={storeMeta}
+      initialKpis={{
+        totalOrders: orders.length,
+        revenueExclVatAed: filsToAed(revenueExclVatFils),
+        revenueInclVatAed: filsToAed(revenueInclVatFils),
+        activeTodayCount,
+        pendingFulfillmentCount,
+      }}
+      initialOrders={orders}
+    />
+  );
+}

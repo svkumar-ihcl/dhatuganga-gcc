@@ -15,6 +15,7 @@ import {
   getStoreDashboardData,
 } from "@/lib/storeService";
 import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
+import { sanitizeForSpeech } from "@/lib/speechSanitizer";
 import { evaluateTdraCompliance } from "@/lib/tdra";
 
 export const dynamic = "force-dynamic";
@@ -30,12 +31,45 @@ interface ToolTraceEntry {
   result: Record<string, unknown>;
 }
 
-const LANGUAGE_LABELS: Record<SupportedVoiceLanguage, string> = {
-  hi: "Hindi (Devanagari or natural Hinglish spoken clearly for a UAE baqala owner)",
-  ml: "Malayalam (natural spoken Malayalam for a Kerala-origin UAE baqala owner)",
-  ar: "Arabic (Gulf / UAE Arabic dialect)",
-  en: "English (clear, polite UAE B2B trade English)",
+const CODE_SWITCH_GUIDANCE: Record<SupportedVoiceLanguage, string> = {
+  hi: "Hinglish (warm spoken Hindi mixed naturally with English trade terms like cart, discount, VAT, carton, stock, order number)",
+  ml: "Manglish (warm spoken Malayalam mixed naturally with English trade terms like cart, discount, VAT, carton, stock, order number)",
+  ar: "Gulf Arabic mixed naturally with English trade terms (cart, discount, VAT, carton, stock, order number)",
+  en: "Indian and GCC conversational English with warm baqala trade phrasing",
 };
+
+function detectCustomerCodeSwitchLanguage(
+  history: ChatTurnInput[],
+  fallbackLang: SupportedVoiceLanguage
+): SupportedVoiceLanguage {
+  const lastUserTurn = [...history].reverse().find((m) => m.role === "user");
+  const text = lastUserTurn?.text?.trim() ?? "";
+  if (!text) return fallbackLang;
+
+  if (/[\u0600-\u06FF]/.test(text)) return "ar";
+  if (/[\u0D00-\u0D7F]/.test(text)) return "ml";
+  if (/[\u0900-\u097F]/.test(text)) return "hi";
+
+  const lower = text.toLowerCase();
+  if (
+    /\b(bhai|haan|ha|karo|kitna|chawal|paani|chahiye|jodo|dono|batao|theek|nahi|kya|aur|lena|dena|sab|bhi)\b/.test(
+      lower
+    )
+  ) {
+    return "hi";
+  }
+  if (/\b(cheta|entha|venam|mathi|cheyyu|aanu|illa|pinne|koodi)\b/.test(lower)) {
+    return "ml";
+  }
+  if (/\b(marhaba|salam|shukran|naaam|kam|hatha|khalas)\b/.test(lower)) {
+    return "ar";
+  }
+  if (/^[a-z0-9\s.,?!'"-]+$/i.test(text) && text.split(/\s+/).length >= 2) {
+    return "en";
+  }
+
+  return fallbackLang;
+}
 
 const GEMINI_TOOLS = [
   {
@@ -226,7 +260,8 @@ function buildCurrentCartSnapshot(
 function buildSystemInstruction(
   storeData: StoreDashboardData,
   language: SupportedVoiceLanguage,
-  cartItems: CreateOrderItemRequest[]
+  cartItems: CreateOrderItemRequest[],
+  isInitialCallTurn: boolean
 ): string {
   const { selectedStore } = storeData;
   const cartSummary = buildCurrentCartSnapshot(storeData, cartItems);
@@ -255,25 +290,30 @@ function buildSystemInstruction(
     }),
   ].join("\n");
 
+  const greetingInstruction = isInitialCallTurn
+    ? `GREETING REQUIREMENT: Start this initial call with a warm bilingual Hindi and Arabic greeting mixed naturally with English, such as: "Assalamu Alaikum aur Namaste ${selectedStore.ownerName} bhai! Main Dhatuganga replenishment desk se bol raha hoon, your daily stock check is ready."`
+    : `LANGUAGE STYLE: The customer is speaking in ${CODE_SWITCH_GUIDANCE[language]}. Reply naturally in ${CODE_SWITCH_GUIDANCE[language]}.`;
+
   return [
-    `You are the GCC Baqala Voice AI Replenishment Agent calling "${selectedStore.name}" (${selectedStore.area}, ${selectedStore.emirate}).`,
+    `You are the Dhatuganga GCC Baqala Voice AI Replenishment Agent calling "${selectedStore.name}" (${selectedStore.area}, ${selectedStore.emirate}).`,
     `Store ID: ${selectedStore.id}. Owner: ${selectedStore.ownerName}.`,
-    `LANGUAGE REQUIREMENT: Respond ONLY in ${LANGUAGE_LABELS[language]}. Keep replies concise (2-5 short sentences) as if speaking on a phone call.`,
+    greetingInstruction,
+    `Keep replies concise (2 to 4 short spoken sentences) as if speaking on a live phone call.`,
     ``,
     catalogContext,
     ``,
     cartContext,
     ``,
-    `STRICT COMPLIANCE RULES:`,
-    `1. CATALOG GROUNDING: Always call \`search_catalog\` BEFORE mentioning any product name, brand, or stock status. Only quote brands and SKUs returned by \`search_catalog\` / \`check_low_stock\` — NEVER invent brands like Masafi or Royal Basmati.`,
-    `2. CURRENCY & TAX: All prices are strictly in AED. UAE VAT is 5% on the net discounted subtotal.`,
-    `3. ZERO LLM MATH: NEVER calculate prices, discount amounts, savings, 5% VAT, or totals in your head. You MUST call \`calculate_supplier_volume_upsell\` or \`add_items_to_cart\` before quoting any price or discount, and speak ONLY the exact quantities and AED figures returned by the tool.`,
-    `4. MULTI-ITEM CART ("add both"): When the store owner says "add both" or asks to add multiple items, call \`add_items_to_cart\` with all requested SKUs in a single call, then read back the updated AED cart total.`,
-    `5. PROACTIVE PITCHING: Mention low-stock items (< 4 days remaining), pitch any VOLUME_TIER step-up (e.g. 80 -> 100 kg Sugar) and any NEW_BRAND_BONUS cross-sell promo.`,
+    `STRICT COMPLIANCE & VOICE RULES:`,
+    `1. SPOKEN TEXT ONLY: Output plain spoken sentences only. NEVER use markdown (*, #, _, backticks, ~, |, >), bullet points, dashes, slashes, emojis, or raw UUID strings.`,
+    `2. CATALOG GROUNDING: Always call \`search_catalog\` BEFORE mentioning any product name, brand, or stock status. Only quote brands and SKUs returned by \`search_catalog\` or \`check_low_stock\`.`,
+    `3. CURRENCY & TAX: All prices are strictly in AED. UAE VAT is 5 percent on the net discounted subtotal.`,
+    `4. ZERO LLM MATH: NEVER calculate prices, discount amounts, savings, 5 percent VAT, or totals in your head. Call \`calculate_supplier_volume_upsell\` or \`add_items_to_cart\` before quoting any price or discount, and speak ONLY the exact figures returned by the tool.`,
+    `5. MULTI-ITEM CART ("add both"): When the store owner says "add both" or asks to add multiple items, call \`add_items_to_cart\` with all requested SKUs in a single call, then read back the updated AED cart total.`,
     `6. ORDER CONFIRMATION:`,
-    `   - If the user says "confirm order" (in any language) and the CURRENT UI ORDER CART is non-empty, immediately call \`confirm_current_cart\` to persist it to Supabase.`,
-    `   - If the user specifies particular items/quantities to confirm immediately, call \`confirm_replenishment_order\`.`,
-    `   - When confirmed, read back the exact Order ID and AED total returned by the tool.`,
+    `   - If the user says "confirm order" (in any language) and the CURRENT UI ORDER CART is non-empty, immediately call \`confirm_current_cart\`.`,
+    `   - If the user specifies particular items to confirm immediately, call \`confirm_replenishment_order\`.`,
+    `   - When confirmed, read back ONLY the sequential order number (for example, "Order number 1006") and the AED total. NEVER read a UUID aloud.`,
   ].join("\n");
 }
 
@@ -647,13 +687,16 @@ async function executeSimTool(params: {
       storeId: storeData.selectedStore.id,
       sourceChannel: "VOICE_AGENT",
       items: workingCart,
+      customerName: storeData.selectedStore.ownerName,
+      customerPhone: storeData.selectedStore.phoneE164,
     });
 
     onOrderCreated(result.order, true);
 
     return {
       ok: true,
-      orderId: result.order.id,
+      orderNumber: result.order.storeOrderNumber,
+      spokenOrderReference: `Order number ${result.order.storeOrderNumber}`,
       status: result.order.status,
       sourceChannel: result.order.sourceChannel,
       currency: "AED",
@@ -701,13 +744,16 @@ async function executeSimTool(params: {
       storeId: storeData.selectedStore.id,
       sourceChannel: "VOICE_AGENT",
       items: mappedItems,
+      customerName: storeData.selectedStore.ownerName,
+      customerPhone: storeData.selectedStore.phoneE164,
     });
 
     onOrderCreated(result.order, usedCartFallback);
 
     return {
       ok: true,
-      orderId: result.order.id,
+      orderNumber: result.order.storeOrderNumber,
+      spokenOrderReference: `Order number ${result.order.storeOrderNumber}`,
       status: result.order.status,
       sourceChannel: result.order.sourceChannel,
       currency: "AED",
@@ -734,75 +780,86 @@ async function callGeminiGenerateContent(params: {
   const modelsToTry = [
     process.env.GEMINI_SIM_MODEL?.trim(),
     "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
   ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
 
   let lastStatus = 500;
-  let lastErrorText = "Gemini API request failed.";
 
   for (const model of modelsToTry) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
       params.apiKey
     )}`;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+    // 1 automatic retry on transient HTTP 503/429 before falling back to next model.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
 
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: params.systemInstruction }] },
-          contents: params.contents,
-          tools: GEMINI_TOOLS,
-          toolConfig: {
-            functionCallingConfig: {
-              mode: params.allowToolCalls ? "AUTO" : "NONE",
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: params.systemInstruction }] },
+            contents: params.contents,
+            tools: GEMINI_TOOLS,
+            toolConfig: {
+              functionCallingConfig: {
+                mode: params.allowToolCalls ? "AUTO" : "NONE",
+              },
             },
-          },
-          generationConfig: {
-            temperature: 0.3,
-            ...(model.includes("lite")
-              ? {}
-              : { thinkingConfig: { thinkingBudget: 0 } }),
-          },
-        }),
-      });
+            generationConfig: {
+              temperature: 0.3,
+              ...(model.includes("lite")
+                ? {}
+                : { thinkingConfig: { thinkingBudget: 0 } }),
+            },
+          }),
+        });
 
-      if (res.ok) {
-        return (await res.json()) as Record<string, unknown>;
-      }
+        if (res.ok) {
+          return (await res.json()) as Record<string, unknown>;
+        }
 
-      lastStatus = res.status;
-      lastErrorText = await res.text();
-      // Fallback automatically to the next model on HTTP 429 (quota) or 404 (not found).
-      if (res.status === 429 || res.status === 404) {
-        console.warn(
-          `[voice-sim] Model ${model} returned HTTP ${res.status}; trying fallback.`
-        );
-        continue;
-      }
+        lastStatus = res.status;
+        if (res.status === 503 || res.status === 429) {
+          console.warn(
+            `[voice-sim] Model ${model} returned HTTP ${res.status} (attempt ${attempt + 1}).`
+          );
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+          break; // try next fallback model
+        }
 
-      throw new Error(`Gemini API error (${res.status}): ${lastErrorText}`);
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
+        if (res.status === 404) {
+          break; // try next fallback model
+        }
+
         throw new Error(
-          `Gemini API (${model}) timed out after ${GEMINI_TIMEOUT_MS / 1000}s.`
+          `Voice AI service returned HTTP ${res.status}. Please try again shortly.`
         );
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          throw new Error(
+            `Voice AI request timed out after ${GEMINI_TIMEOUT_MS / 1000} seconds.`
+          );
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
       }
-      throw err;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
   const finalErr = new Error(
-    lastStatus === 429
-      ? `Gemini API rate/quota limit exceeded (HTTP 429) across ${modelsToTry.join(", ")}. Check your AI Studio quota or billing.`
-      : `Gemini API unavailable (HTTP ${lastStatus}): ${lastErrorText}`
+    lastStatus === 429 || lastStatus === 503
+      ? "Voice AI is temporarily busy (rate limit or service spike). Please retry in a few seconds."
+      : `Voice AI model is currently unavailable (HTTP ${lastStatus}).`
   ) as Error & { statusCode?: number };
-  finalErr.statusCode = lastStatus === 429 ? 429 : 500;
+  finalErr.statusCode = lastStatus === 429 || lastStatus === 503 ? lastStatus : 500;
   throw finalErr;
 }
 
@@ -872,6 +929,9 @@ export async function POST(request: Request) {
       : [];
 
     const history = Array.isArray(body.messages) ? body.messages : [];
+    const isInitialCallTurn = history.length === 0;
+    const activeLanguage = detectCustomerCodeSwitchLanguage(history, language);
+
     const contents: Array<Record<string, unknown>> =
       history.length > 0
         ? history.map((m) => ({
@@ -883,7 +943,7 @@ export async function POST(request: Request) {
               role: "user",
               parts: [
                 {
-                  text: "Start the outbound replenishment call now: check our low stock, quote exact AED + 5% VAT totals, and pitch any volume-tier or new-brand cross-sell offer.",
+                  text: "Start the outbound replenishment call now with the bilingual Hindi and Arabic greeting mixed with English, check our low stock, quote exact AED plus 5 percent VAT totals, and pitch any volume tier or new brand cross sell offer.",
                 },
               ],
             },
@@ -891,8 +951,9 @@ export async function POST(request: Request) {
 
     const systemInstruction = buildSystemInstruction(
       storeData,
-      language,
-      cartItems
+      activeLanguage,
+      cartItems,
+      isInitialCallTurn
     );
     const workingCart: CreateOrderItemRequest[] = [...cartItems];
     const toolTrace: ToolTraceEntry[] = [];
@@ -976,14 +1037,16 @@ export async function POST(request: Request) {
     if (!finalReply) {
       if (createdOrder) {
         const confirmedOrder = createdOrder as StoreOrderView;
-        finalReply = `Order ${confirmedOrder.id} confirmed for ${formatAed(
+        finalReply = `Order number ${confirmedOrder.storeOrderNumber} confirmed for ${formatAed(
           confirmedOrder.totalAed
-        )} (including 5% UAE VAT).`;
+        )} including 5 percent UAE VAT.`;
       } else {
         finalReply =
           "Replenishment check complete. Please confirm if you would like me to submit the order.";
       }
     }
+
+    const sanitizedReply = sanitizeForSpeech(finalReply);
 
     const updatedCartSnapshot =
       cartUpdated && !createdOrder
@@ -1004,8 +1067,8 @@ export async function POST(request: Request) {
       : null;
 
     return NextResponse.json({
-      reply: finalReply,
-      language,
+      reply: sanitizedReply,
+      language: activeLanguage,
       tdraStatus,
       toolTrace,
       createdOrder,

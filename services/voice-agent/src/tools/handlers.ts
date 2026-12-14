@@ -1,4 +1,5 @@
 import {
+  allocateStoreOrderNumber,
   getLowStockForStore,
   getSkuByCode,
   getStoreProfile,
@@ -8,6 +9,7 @@ import { calculateSupplierVolumeUpsellPricing } from "../pricing/calculator.js";
 import {
   CALCULATE_VOLUME_UPSELL_TOOL_NAME,
   CHECK_LOW_STOCK_TOOL_NAME,
+  CONFIRM_REPLENISHMENT_ORDER_TOOL_NAME,
 } from "./definitions.js";
 
 export interface CheckLowStockArgs {
@@ -124,6 +126,34 @@ export async function dispatchToolCall(
         skuCode: String(args.skuCode ?? ""),
         requestedQty: Number(args.requestedQty),
       });
+
+    case CONFIRM_REPLENISHMENT_ORDER_TOOL_NAME: {
+      const storeId = String(args.storeId ?? "");
+      const skuCode = String(args.skuCode ?? "");
+      const qty = Math.round(Number(args.qty ?? 0));
+      const sku = await getSkuByCode(skuCode);
+      if (!sku || qty <= 0) {
+        return { ok: false, error: "Invalid storeId, skuCode, or qty." };
+      }
+      const promos = await listActivePromotions(sku.skuCode);
+      const pricing = calculateSupplierVolumeUpsellPricing({
+        skuCode: sku.skuCode,
+        skuName: sku.name,
+        unitLabel: sku.unitLabel,
+        unitPriceAed: sku.unitPriceAed,
+        requestedQty: qty,
+        activePromotions: promos,
+      });
+      const orderNumber = await allocateStoreOrderNumber(storeId);
+      return {
+        ok: true,
+        orderNumber,
+        spokenOrderReference: `Order number ${orderNumber}`,
+        currency: "AED",
+        totalAed: pricing.requestedOrder.totalAed,
+        vatAed: pricing.requestedOrder.vatAed,
+      };
+    }
 
     default:
       return {

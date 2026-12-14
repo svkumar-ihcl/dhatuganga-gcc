@@ -285,3 +285,25 @@ export async function listActivePromotions(
     (p) => p.isActive && (!skuCode || p.targetSkuCode === skuCode)
   );
 }
+
+const offlineOrderCounters = new Map<string, number>();
+
+/**
+ * Allocates sequential per-store order numbers (1001+) via Supabase RPC
+ * `allocate_store_order_number(p_store_id)` with offline fallback.
+ */
+export async function allocateStoreOrderNumber(storeId: string): Promise<number> {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase.rpc("allocate_store_order_number", {
+      p_store_id: storeId,
+    });
+    if (!error && data != null) {
+      return Number(data);
+    }
+  }
+
+  const next = offlineOrderCounters.get(storeId) ?? 1001;
+  offlineOrderCounters.set(storeId, next + 1);
+  return next;
+}

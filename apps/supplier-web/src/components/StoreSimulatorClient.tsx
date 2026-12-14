@@ -1,8 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { SessionUser } from "@/lib/auth";
 import { PROMO_TYPES } from "@/lib/catalog";
+import { PortalNav } from "./PortalNav";
 import {
   calculateCartTotals,
   calculateTierPromotionImpact,
@@ -16,6 +17,7 @@ import type {
   SupportedVoiceLanguage,
 } from "@/lib/storeService";
 import { evaluateTdraCompliance } from "@/lib/tdra";
+import { sanitizeForSpeech } from "@/lib/speechSanitizer";
 
 interface CartLineState {
   skuId: string;
@@ -113,8 +115,10 @@ const VOICE_LANGUAGES: Array<{
 
 export function StoreSimulatorClient({
   initialData,
+  sessionUser,
 }: {
   initialData: StoreDashboardData;
+  sessionUser: SessionUser | null;
 }) {
   const [data, setData] = useState<StoreDashboardData>(initialData);
   const [loadingStore, setLoadingStore] = useState(false);
@@ -343,7 +347,7 @@ export function StoreSimulatorClient({
 
       setCart([]);
       setOrderMessage(
-        `Order ${payload.order.id.slice(0, 8)} confirmed in Supabase (${formatAed(
+        `Order #${payload.order.storeOrderNumber} confirmed in Supabase (${formatAed(
           payload.order.totalAed
         )} incl. 5% VAT).`
       );
@@ -429,12 +433,14 @@ export function StoreSimulatorClient({
         );
       }
 
+      const cleanReply = sanitizeForSpeech(payload.reply);
+
       setMessages((prev) => [
         ...prev,
         {
           id: `a-${Date.now()}`,
           role: "assistant",
-          text: payload.reply!,
+          text: cleanReply,
           toolTrace: payload.toolTrace,
         },
       ]);
@@ -448,10 +454,7 @@ export function StoreSimulatorClient({
           setCart([]);
         }
         setOrderMessage(
-          `Order ${payload.createdOrder.id.slice(
-            0,
-            8
-          )} confirmed in Supabase via Voice AI (${formatAed(
+          `Order #${payload.createdOrder.storeOrderNumber} confirmed in Supabase via Voice AI (${formatAed(
             payload.createdOrder.totalAed
           )} incl. 5% VAT).`
         );
@@ -462,7 +465,7 @@ export function StoreSimulatorClient({
       }
 
       if (voiceAudioReply) {
-        speakReply(payload.reply, activeLangMeta.speechLocale);
+        speakReply(cleanReply, activeLangMeta.speechLocale);
       }
     } catch (err) {
       const errorMessage =
@@ -503,7 +506,10 @@ export function StoreSimulatorClient({
     const synth = window.speechSynthesis;
     synth.cancel();
 
-    const utterance = new SpeechSynthesisUtterance(text);
+    const cleanText = sanitizeForSpeech(text);
+    if (!cleanText) return;
+
+    const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.lang = speechLocale;
     utterance.rate = 1.0;
 
@@ -656,16 +662,7 @@ export function StoreSimulatorClient({
           </p>
         </div>
 
-        <div className="compliance-strip">
-          <Link href="/" className="nav-link">
-            Supplier Portal
-          </Link>
-          <Link href="/store" className="nav-link nav-link-active">
-            Baqala Store &amp; AI Sim
-          </Link>
-          <span className="pill pill-green">Store: Supabase Live</span>
-          <span className="pill pill-green">AED + 5% VAT</span>
-        </div>
+        <PortalNav activePath="/store" sessionUser={sessionUser} />
       </header>
 
       {/* Store Selector Bar */}
@@ -1311,12 +1308,13 @@ export function StoreSimulatorClient({
                         </span>
                         <div
                           style={{
-                            fontSize: 12,
-                            color: "var(--text-muted)",
+                            fontSize: 13,
+                            fontWeight: 700,
+                            color: "var(--text)",
                             marginTop: 4,
                           }}
                         >
-                          Order #{order.id.slice(0, 8)}
+                          Order #{order.storeOrderNumber} • {order.fulfillmentStatus}
                         </div>
                       </div>
                       <strong style={{ fontSize: 16 }}>

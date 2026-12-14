@@ -1,16 +1,18 @@
 "use client";
 
-import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
+import type { SessionUser } from "@/lib/auth";
 import type { SkuItem, VolumeTierPromotion } from "@/lib/catalog";
 import { calculateTierPromotionImpact, formatAed } from "@/lib/pricing";
 import type { StorageMode } from "@/lib/promotionsStore";
+import { PortalNav } from "./PortalNav";
 
 interface SupplierPortalClientProps {
   initialPromotions: VolumeTierPromotion[];
   skus: SkuItem[];
   initialStorageMode: StorageMode;
   initialStorageError?: string;
+  sessionUser: SessionUser | null;
 }
 
 export function SupplierPortalClient({
@@ -18,6 +20,7 @@ export function SupplierPortalClient({
   skus,
   initialStorageMode,
   initialStorageError,
+  sessionUser,
 }: SupplierPortalClientProps) {
   const [skuList, setSkuList] = useState<SkuItem[]>(skus);
   const [promotions, setPromotions] =
@@ -238,12 +241,7 @@ export function SupplierPortalClient({
         </div>
 
         <div className="compliance-strip">
-          <Link href="/" className="nav-link nav-link-active">
-            Supplier Portal
-          </Link>
-          <Link href="/store" className="nav-link">
-            Baqala Store &amp; AI Sim
-          </Link>
+          <PortalNav activePath="/" sessionUser={sessionUser} />
           <input
             ref={csvInputRef}
             type="file"
@@ -266,8 +264,7 @@ export function SupplierPortalClient({
           >
             Sample CSV
           </button>
-          <span className="pill pill-green">Currency: AED</span>
-          <span className="pill pill-green">UAE VAT: 5%</span>
+          <span className="pill pill-green">AED + 5% VAT</span>
           <span
             className={`pill ${storageMode === "supabase" ? "pill-green" : ""}`}
             title={initialStorageError ?? undefined}
