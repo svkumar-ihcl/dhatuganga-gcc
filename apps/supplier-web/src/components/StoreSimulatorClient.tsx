@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionUser } from "@/lib/auth";
 import { PROMO_TYPES } from "@/lib/catalog";
 import { PortalNav } from "./PortalNav";
+import { MyWishlistCard } from "./MyWishlistCard";
+import type { StoreWishlistItem } from "@/lib/wishlistService";
 import {
   calculateCartTotals,
   calculateTierPromotionImpact,
@@ -116,11 +118,17 @@ const VOICE_LANGUAGES: Array<{
 export function StoreSimulatorClient({
   initialData,
   sessionUser,
+  initialWishlist = [],
+  wishlistTableReady = true,
 }: {
   initialData: StoreDashboardData;
   sessionUser: SessionUser | null;
+  initialWishlist?: StoreWishlistItem[];
+  wishlistTableReady?: boolean;
 }) {
   const [data, setData] = useState<StoreDashboardData>(initialData);
+  const [wishlistItems, setWishlistItems] =
+    useState<StoreWishlistItem[]>(initialWishlist);
   const [loadingStore, setLoadingStore] = useState(false);
 
   // Cart state
@@ -423,6 +431,7 @@ export function StoreSimulatorClient({
         language?: SupportedVoiceLanguage;
         toolTrace?: VoiceChatMessage["toolTrace"];
         createdOrder?: StoreOrderView | null;
+        createdWishlistItem?: StoreWishlistItem | null;
         cartConfirmed?: boolean;
         updatedCart?: CartLineState[] | null;
         error?: string;
@@ -458,6 +467,10 @@ export function StoreSimulatorClient({
 
       if (payload.updatedCart && !payload.createdOrder) {
         setCart(payload.updatedCart);
+      }
+
+      if (payload.createdWishlistItem) {
+        setWishlistItems((prev) => [payload.createdWishlistItem!, ...prev]);
       }
 
       if (payload.createdOrder) {
@@ -1390,6 +1403,14 @@ export function StoreSimulatorClient({
               </form>
             </div>
           </section>
+
+          {/* My Wishlist (Back-in-Stock & Demand Capture) */}
+          <MyWishlistCard
+            storeId={data.selectedStore.id}
+            items={wishlistItems}
+            tableReady={wishlistTableReady}
+            onItemsChange={setWishlistItems}
+          />
 
           {/* Confirmed Orders Persisted in Supabase */}
           <section className="card">

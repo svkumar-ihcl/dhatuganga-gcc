@@ -10,13 +10,15 @@ import type {
   SupplierPromotionItem,
   SupplierSkuRow,
 } from "@/lib/supplierService";
+import type { SupplierWishlistDemandGroup } from "@/lib/wishlistService";
 
 type SupplierTab =
   | "overview"
   | "create"
   | "offers"
   | "orders"
-  | "catalog";
+  | "catalog"
+  | "wishlist";
 
 export function SupplierPortalClient({
   initialDashboard,
@@ -54,8 +56,12 @@ export function SupplierPortalClient({
   >("all");
   const [orderSearch, setOrderSearch] = useState("");
 
-  // Bulk CSV Upload
+  // Bulk CSV Upload & Wishlist Demand
   const [uploadingCsv, setUploadingCsv] = useState(false);
+  const [notifyingGroupKey, setNotifyingGroupKey] = useState<string | null>(
+    null
+  );
+  const [restockingSkuId, setRestockingSkuId] = useState<string | null>(null);
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   // Shared feedback
@@ -339,6 +345,93 @@ export function SupplierPortalClient({
     URL.revokeObjectURL(url);
   }
 
+  async function handleMarkBackInStock(group: SupplierWishlistDemandGroup) {
+    setNotifyingGroupKey(group.groupKey);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch("/api/wishlist/notify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          wishlistIds: group.wishlistIds,
+          supplierId: dashboard.supplier.id,
+        }),
+      });
+      const payload = (await res.json()) as {
+        ok?: boolean;
+        updatedCount?: number;
+        error?: string;
+      };
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error ?? "Failed to notify wishlist stores.");
+      }
+
+      setDashboard((prev) => ({
+        ...prev,
+        wishlistDemand: prev.wishlistDemand.map((g) =>
+          g.groupKey === group.groupKey ? { ...g, hasBackInStock: true } : g
+        ),
+      }));
+      setSuccessMsg(
+        `Marked "${group.requestedItemName}" Back in Stock and queued ${payload.updatedCount ?? group.wishlistIds.length} Call/WhatsApp notifications.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to notify stores."
+      );
+    } finally {
+      setNotifyingGroupKey(null);
+    }
+  }
+
+  async function handleQuickRestock(sku: SupplierSkuRow, addQty: number) {
+    setRestockingSkuId(sku.id);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const nextStock = sku.warehouseStockQty + addQty;
+      const res = await fetch(`/api/supplier/skus/${sku.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          warehouseStockQty: nextStock,
+          supplierId: dashboard.supplier.id,
+        }),
+      });
+      const payload = (await res.json()) as {
+        sku?: { id: string; warehouse_stock_qty: number };
+        flaggedWishlistsCount?: number;
+        error?: string;
+      };
+      if (!res.ok || !payload.sku) {
+        throw new Error(payload.error ?? "Failed to update stock.");
+      }
+
+      setDashboard((prev) => ({
+        ...prev,
+        skus: prev.skus.map((s) =>
+          s.id === sku.id
+            ? { ...s, warehouseStockQty: payload.sku!.warehouse_stock_qty }
+            : s
+        ),
+      }));
+      setSuccessMsg(
+        `Updated ${sku.nameEn} warehouse stock to ${payload.sku.warehouse_stock_qty} ${sku.unitLabel}.${
+          payload.flaggedWishlistsCount
+            ? ` Auto-flagged ${payload.flaggedWishlistsCount} matching wishlist request(s) Back in Stock.`
+            : ""
+        }`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to restock SKU."
+      );
+    } finally {
+      setRestockingSkuId(null);
+    }
+  }
+
   const activeOffersCount = dashboard.promotions.filter((p) => p.active).length;
 
   return (
@@ -457,6 +550,15 @@ export function SupplierPortalClient({
           onClick={() => setActiveTab("catalog")}
         >
           Catalog &amp; Stock ({dashboard.skus.length})
+        </button>
+        <button
+          type="button"
+          className={`exec-tab ${
+            activeTab === "wishlist" ? "exec-tab-active" : ""
+          }`}
+          onClick={() => setActiveTab("wishlist")}
+        >
+          Wishlist Demand ({dashboard.wishlistDemand.length})
         </button>
       </div>
 
@@ -1105,18 +1207,119 @@ export function SupplierPortalClient({
                       </strong>
                     </td>
                     <td>
-                      {sku.warehouseStockQty < 100 ? (
-                        <span className="badge-low">
-                          Low: {sku.warehouseStockQty} {sku.unitLabel}
-                        </span>
-                      ) : (
-                        <span className="badge-ok">
-                          {sku.warehouseStockQty} {sku.unitLabel}
-                        </span>
-                      )}
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        {sku.warehouseStockQty < 100 ? (
+                          <span className="badge-low">
+                            Low: {sku.warehouseStockQty} {sku.unitLabel}
+                          </span>
+                        ) : (
+                          <span className="badge-ok">
+                            {sku.warehouseStockQty} {sku.unitLabel}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          disabled={restockingSkuId === sku.id}
+                          onClick={() => handleQuickRestock(sku, 500)}
+                        >
+                          {restockingSkuId === sku.id ? "..." : "+500 Restock"}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* TAB 6: WISHLIST DEMAND */}
+      {activeTab === "wishlist" && (
+        <section className="card">
+          <div className="card-header" style={{ flexWrap: "wrap" }}>
+            <div>
+              <h2 className="card-title">
+                Wishlist Demand ({dashboard.wishlistDemand.length} Items •{" "}
+                {dashboard.wishlistWaitingStores} Stores Waiting)
+              </h2>
+              <p className="card-subtitle">
+                Unmet baqala demand matching {dashboard.supplier.companyName} or
+                unmatched GCC market requests.
+              </p>
+            </div>
+          </div>
+
+          {!dashboard.wishlistTableReady && (
+            <div className="alert alert-error" style={{ marginBottom: 14 }}>
+              Run <code>supabase/migrations/20261226_add_wishlist.sql</code> in
+              Supabase SQL Editor to activate persistent wishlist demand.
+            </div>
+          )}
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Requested Item</th>
+                  <th>Total Requested Qty</th>
+                  <th>Stores Waiting</th>
+                  <th>Notify Preference</th>
+                  <th>Status &amp; Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dashboard.wishlistDemand.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ color: "var(--text-muted)" }}>
+                      No open wishlist demand right now.
+                    </td>
+                  </tr>
+                ) : (
+                  dashboard.wishlistDemand.map((group) => (
+                    <tr key={group.groupKey}>
+                      <td>
+                        <strong>{group.requestedItemName}</strong>
+                        {!group.supplierId && (
+                          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                            Unmatched Market Demand
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <strong>
+                          {group.totalRequestedQty} {group.unit}
+                        </strong>
+                      </td>
+                      <td>{group.waitingStoresCount} store(s)</td>
+                      <td>{group.notifyChannels.join(", ")}</td>
+                      <td>
+                        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                          <span
+                            className={
+                              group.hasBackInStock ? "badge-ok" : "badge-low"
+                            }
+                          >
+                            {group.hasBackInStock
+                              ? "Back in Stock"
+                              : "Waiting"}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-inline"
+                            disabled={notifyingGroupKey === group.groupKey}
+                            onClick={() => handleMarkBackInStock(group)}
+                          >
+                            {notifyingGroupKey === group.groupKey
+                              ? "Notifying..."
+                              : "Mark Back in Stock & Notify"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

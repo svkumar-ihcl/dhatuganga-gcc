@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/auth";
 import { aedToFils, filsToAed } from "@/lib/pricing";
 import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
+import { listStoreWishlist } from "@/lib/wishlistService";
 import {
   StoreAdminClient,
   type AdminOrderRow,
@@ -95,9 +96,14 @@ export default async function StoreAdminPage({
     }
   }
 
+  const wishlistResult = targetStoreId
+    ? await listStoreWishlist(targetStoreId)
+    : { items: [], tableReady: true };
+
   return (
     <StoreAdminClient
       sessionUser={session}
+      storeId={targetStoreId ?? ""}
       storeName={storeName}
       storeMeta={storeMeta}
       initialKpis={{
@@ -108,6 +114,8 @@ export default async function StoreAdminPage({
         pendingFulfillmentCount,
       }}
       initialOrders={orders}
+      initialWishlist={wishlistResult.items}
+      wishlistTableReady={wishlistResult.tableReady}
     />
   );
 }

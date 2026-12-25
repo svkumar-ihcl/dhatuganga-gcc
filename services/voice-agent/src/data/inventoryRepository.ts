@@ -307,3 +307,44 @@ export async function allocateStoreOrderNumber(storeId: string): Promise<number>
   offlineOrderCounters.set(storeId, next + 1);
   return next;
 }
+
+export async function createStoreWishlistEntry(params: {
+  storeId: string;
+  itemName: string;
+  requestedQty: number;
+  unit: string;
+  skuId?: string | null;
+  supplierId?: string | null;
+  notifyChannel: "call" | "whatsapp" | "both";
+}) {
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("store_wishlist")
+      .insert({
+        store_id: params.storeId,
+        sku_id: params.skuId ?? null,
+        supplier_id: params.supplierId ?? null,
+        requested_item_name: params.itemName,
+        requested_qty: params.requestedQty,
+        unit: params.unit,
+        notify_channel: params.notifyChannel,
+        status: "open",
+      })
+      .select("id, requested_item_name, requested_qty, unit, notify_channel, status")
+      .maybeSingle();
+
+    if (!error && data) {
+      return data;
+    }
+  }
+
+  return {
+    id: `wishlist-${Date.now()}`,
+    requested_item_name: params.itemName,
+    requested_qty: params.requestedQty,
+    unit: params.unit,
+    notify_channel: params.notifyChannel,
+    status: "open",
+  };
+}

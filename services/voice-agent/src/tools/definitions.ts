@@ -5,6 +5,7 @@ export const CALCULATE_VOLUME_UPSELL_TOOL_NAME =
   "calculate_supplier_volume_upsell";
 export const CONFIRM_REPLENISHMENT_ORDER_TOOL_NAME =
   "confirm_replenishment_order";
+export const ADD_TO_WISHLIST_TOOL_NAME = "add_to_wishlist";
 
 export const voiceAgentToolDeclarations: FunctionDeclaration[] = [
   {
@@ -64,6 +65,27 @@ export const voiceAgentToolDeclarations: FunctionDeclaration[] = [
         },
       },
       required: ["storeId", "skuCode", "qty"],
+    },
+  },
+  {
+    name: ADD_TO_WISHLIST_TOOL_NAME,
+    description:
+      "Saves an out-of-stock or short-stock item request to store_wishlist so the system can call back or notify on WhatsApp once back in stock. Only call after the user confirms.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        storeId: { type: Type.STRING, description: "Store ID." },
+        itemName: { type: Type.STRING, description: "Requested item name." },
+        requestedQty: { type: Type.NUMBER, description: "Requested quantity." },
+        unit: { type: Type.STRING, description: "Unit label (e.g. kg, box)." },
+        skuId: { type: Type.STRING, description: "Optional SKU UUID." },
+        supplierId: { type: Type.STRING, description: "Optional Supplier UUID." },
+        notifyChannel: {
+          type: Type.STRING,
+          description: "call, whatsapp, or both.",
+        },
+      },
+      required: ["storeId", "itemName", "requestedQty", "unit", "notifyChannel"],
     },
   },
 ];

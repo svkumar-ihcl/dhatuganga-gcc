@@ -4,6 +4,7 @@ import { PortalNav } from "@/components/PortalNav";
 import { StoreSimulatorClient } from "@/components/StoreSimulatorClient";
 import { getServerSession } from "@/lib/auth";
 import { getStoreDashboardData } from "@/lib/storeService";
+import { listStoreWishlist } from "@/lib/wishlistService";
 
 export const dynamic = "force-dynamic";
 
@@ -47,11 +48,14 @@ export default async function BaqalaStorePage() {
       ? sessionUser.storeId ?? undefined
       : undefined
   );
+  const initialWishlist = await listStoreWishlist(initialData.selectedStore.id);
 
   return (
     <StoreSimulatorClient
       initialData={initialData}
       sessionUser={sessionUser}
+      initialWishlist={initialWishlist.items}
+      wishlistTableReady={initialWishlist.tableReady}
     />
   );
 }

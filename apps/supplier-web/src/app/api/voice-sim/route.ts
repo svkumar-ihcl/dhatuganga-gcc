@@ -18,6 +18,11 @@ import {
 import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
 import { sanitizeForSpeech } from "@/lib/speechSanitizer";
 import { evaluateTdraCompliance } from "@/lib/tdra";
+import {
+  type NotifyChannel,
+  type StoreWishlistItem,
+  createWishlistItem,
+} from "@/lib/wishlistService";
 
 export const dynamic = "force-dynamic";
 
@@ -210,6 +215,42 @@ const GEMINI_TOOLS = [
           },
         },
       },
+      {
+        name: "add_to_wishlist",
+        description:
+          "Saves an out-of-stock, unmatched, or short-stock item request to the store's Wishlist so the system can call back or notify on WhatsApp when back in stock. ONLY call this AFTER the store owner explicitly confirms they want to save it to their Wishlist.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            itemName: {
+              type: "STRING",
+              description: "Requested product name.",
+            },
+            requestedQty: {
+              type: "NUMBER",
+              description: "Requested quantity.",
+            },
+            unit: {
+              type: "STRING",
+              description: "Unit label (e.g., kg, box, carton, case, units).",
+            },
+            skuId: {
+              type: "STRING",
+              description: "Optional matching SKU UUID if known.",
+            },
+            supplierId: {
+              type: "STRING",
+              description: "Optional matching Supplier UUID if known.",
+            },
+            notifyChannel: {
+              type: "STRING",
+              description:
+                "Notification preference: 'call', 'whatsapp', or 'both'.",
+            },
+          },
+          required: ["itemName", "requestedQty", "unit", "notifyChannel"],
+        },
+      },
     ],
   },
 ];
@@ -315,6 +356,10 @@ function buildSystemInstruction(
     `   - If the user says "confirm order" (in any language) and the CURRENT UI ORDER CART is non-empty, immediately call \`confirm_current_cart\`.`,
     `   - If the user specifies particular items to confirm immediately, call \`confirm_replenishment_order\`.`,
     `   - When confirmed, read back ONLY the sequential order number (for example, "Order number 1006") and the AED total. NEVER read a UUID aloud.`,
+    `7. WISHLIST & SHORTFALL HANDLING:`,
+    `   - Whenever \`search_catalog\` returns zero matches OR available \`warehouseStockQty\` is less than the user's requested quantity, explicitly tell the user the exact shortfall in max 2 short sentences matching their spoken language.`,
+    `   - Ask clearly if they want to save the item and quantity to their Wishlist so Dhatuganga can call back or notify them on WhatsApp once it is available.`,
+    `   - ONLY invoke \`add_to_wishlist\` after the user confirms. After saving, read back the item name, quantity, and notification channel cleanly without symbols or markdown.`,
   ].join("\n");
 }
 
@@ -361,9 +406,17 @@ async function executeSimTool(params: {
   workingCart: CreateOrderItemRequest[];
   onCartUpdated: () => void;
   onOrderCreated: (order: StoreOrderView, fromCart: boolean) => void;
+  onWishlistCreated: (item: StoreWishlistItem) => void;
 }): Promise<Record<string, unknown>> {
-  const { name, args, storeData, workingCart, onCartUpdated, onOrderCreated } =
-    params;
+  const {
+    name,
+    args,
+    storeData,
+    workingCart,
+    onCartUpdated,
+    onOrderCreated,
+    onWishlistCreated,
+  } = params;
 
   if (name === "search_catalog") {
     const query = String(args.query ?? "").trim().toLowerCase();
@@ -766,6 +819,37 @@ async function executeSimTool(params: {
     };
   }
 
+  if (name === "add_to_wishlist") {
+    const itemName = String(args.itemName ?? "").trim();
+    const requestedQty = Number(args.requestedQty ?? 0);
+    const unit = String(args.unit ?? "units").trim() || "units";
+    const channelRaw = String(args.notifyChannel ?? "both").toLowerCase();
+    const notifyChannel: NotifyChannel =
+      channelRaw === "call" || channelRaw === "whatsapp" ? channelRaw : "both";
+
+    const matchedSku = findMatchingInventoryOrPromo(storeData, itemName);
+    const wishlistItem = await createWishlistItem({
+      storeId: storeData.selectedStore.id,
+      requestedItemName: itemName || matchedSku?.nameEn || "Requested Item",
+      requestedQty: requestedQty > 0 ? requestedQty : 1,
+      unit,
+      skuId: args.skuId ? String(args.skuId) : matchedSku?.skuId ?? null,
+      supplierId: args.supplierId ? String(args.supplierId) : null,
+      notifyChannel,
+    });
+
+    onWishlistCreated(wishlistItem);
+
+    return {
+      ok: true,
+      itemName: wishlistItem.requestedItemName,
+      requestedQty: wishlistItem.requestedQty,
+      unit: wishlistItem.unit,
+      notifyChannel: wishlistItem.notifyChannel,
+      status: wishlistItem.status,
+    };
+  }
+
   return { ok: false, error: `Unknown tool: ${name}` };
 }
 
@@ -964,6 +1048,7 @@ export async function POST(request: Request) {
     const workingCart: CreateOrderItemRequest[] = [...cartItems];
     const toolTrace: ToolTraceEntry[] = [];
     let createdOrder: StoreOrderView | null = null;
+    let createdWishlistItem: StoreWishlistItem | null = null;
     let cartConfirmed = false;
     let cartUpdated = false;
     let finalReply = "";
@@ -1020,6 +1105,9 @@ export async function POST(request: Request) {
             if (fromCart || workingCart.length > 0) {
               cartConfirmed = true;
             }
+          },
+          onWishlistCreated: (item) => {
+            createdWishlistItem = item;
           },
         });
 
@@ -1078,6 +1166,7 @@ export async function POST(request: Request) {
       tdraStatus,
       toolTrace,
       createdOrder,
+      createdWishlistItem,
       cartConfirmed,
       updatedCart,
     });

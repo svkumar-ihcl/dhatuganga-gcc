@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireApiRole } from "@/lib/auth";
 import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
 import { resolveActiveSupplierId } from "@/lib/supplierService";
+import { detectAndFlagBackInStockWishlists } from "@/lib/wishlistService";
 
 export const dynamic = "force-dynamic";
 
@@ -196,9 +197,20 @@ export async function POST(request: Request) {
       .order("name_en", { ascending: true });
     if (listErr) throw listErr;
 
+    // Auto-detect any open store_wishlist items fulfilled by updated warehouse stock
+    let backInStockCount = 0;
+    for (const s of supplierSkus ?? []) {
+      backInStockCount += await detectAndFlagBackInStockWishlists({
+        skuId: String(s.id),
+        newStockQty: Number(s.warehouse_stock_qty ?? 0),
+        supplierId: activeSupplierId,
+      });
+    }
+
     return NextResponse.json({
       ok: true,
       upsertedCount: withBarcode.length + withoutBarcode.length,
+      backInStockCount,
       skus: (supplierSkus ?? []).map((r) => ({
         id: String(r.id),
         supplierId: String(r.supplier_id),

@@ -1,5 +1,6 @@
 import {
   allocateStoreOrderNumber,
+  createStoreWishlistEntry,
   getLowStockForStore,
   getSkuByCode,
   getStoreProfile,
@@ -7,6 +8,7 @@ import {
 } from "../data/inventoryRepository.js";
 import { calculateSupplierVolumeUpsellPricing } from "../pricing/calculator.js";
 import {
+  ADD_TO_WISHLIST_TOOL_NAME,
   CALCULATE_VOLUME_UPSELL_TOOL_NAME,
   CHECK_LOW_STOCK_TOOL_NAME,
   CONFIRM_REPLENISHMENT_ORDER_TOOL_NAME,
@@ -153,6 +155,22 @@ export async function dispatchToolCall(
         totalAed: pricing.requestedOrder.totalAed,
         vatAed: pricing.requestedOrder.vatAed,
       };
+    }
+
+    case ADD_TO_WISHLIST_TOOL_NAME: {
+      const ch = String(args.notifyChannel ?? "both").toLowerCase();
+      const notifyChannel =
+        ch === "call" || ch === "whatsapp" ? ch : "both";
+      const created = await createStoreWishlistEntry({
+        storeId: String(args.storeId ?? ""),
+        itemName: String(args.itemName ?? ""),
+        requestedQty: Number(args.requestedQty ?? 1),
+        unit: String(args.unit ?? "units"),
+        skuId: args.skuId ? String(args.skuId) : null,
+        supplierId: args.supplierId ? String(args.supplierId) : null,
+        notifyChannel,
+      });
+      return { ok: true, wishlistItem: created };
     }
 
     default:

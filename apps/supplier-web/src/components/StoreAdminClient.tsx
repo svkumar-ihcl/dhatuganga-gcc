@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import type { SessionUser } from "@/lib/auth";
 import { formatAed } from "@/lib/pricing";
 import { PortalNav } from "./PortalNav";
+import { MyWishlistCard } from "./MyWishlistCard";
+import type { StoreWishlistItem } from "@/lib/wishlistService";
 
 export interface AdminOrderItem {
   id: string;
@@ -72,18 +74,26 @@ function unwrapSku(
 
 export function StoreAdminClient({
   sessionUser,
+  storeId,
   storeName,
   storeMeta,
   initialKpis,
   initialOrders,
+  initialWishlist = [],
+  wishlistTableReady = true,
 }: {
   sessionUser: SessionUser;
+  storeId: string;
   storeName: string;
   storeMeta: string;
   initialKpis: AdminKpis;
   initialOrders: AdminOrderRow[];
+  initialWishlist?: StoreWishlistItem[];
+  wishlistTableReady?: boolean;
 }) {
   const [orders, setOrders] = useState<AdminOrderRow[]>(initialOrders);
+  const [wishlistItems, setWishlistItems] =
+    useState<StoreWishlistItem[]>(initialWishlist);
   const [kpis, setKpis] = useState<AdminKpis>(initialKpis);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -396,6 +406,17 @@ export function StoreAdminClient({
           </table>
         </div>
       </section>
+
+      {storeId && (
+        <div style={{ marginTop: 20 }}>
+          <MyWishlistCard
+            storeId={storeId}
+            items={wishlistItems}
+            tableReady={wishlistTableReady}
+            onItemsChange={setWishlistItems}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -2,6 +2,10 @@ import type { SessionUser } from "./auth";
 import { PROMO_TYPES, PromoType } from "./catalog";
 import { UAE_VAT_RATE, aedToFils, filsToAed } from "./pricing";
 import { getSupabaseAdminClient } from "./supabaseAdmin";
+import {
+  type SupplierWishlistDemandGroup,
+  listSupplierWishlistDemand,
+} from "./wishlistService";
 
 export interface SupplierProfile {
   id: string;
@@ -116,6 +120,9 @@ export interface SupplierDashboardData {
   orders: SupplierStoreOrder[];
   storeBreakdown: SupplierStoreBuyerSummary[];
   topSkus: SupplierTopSkuSummary[];
+  wishlistDemand: SupplierWishlistDemandGroup[];
+  wishlistWaitingStores: number;
+  wishlistTableReady: boolean;
 }
 
 function unwrapSingle<T>(val: T | T[] | null): T | null {
@@ -215,6 +222,7 @@ export async function getSupplierDashboardData(
     { data: allSupRows, error: allSupErr },
     { data: skuRows, error: skuErr },
     { data: promoRows, error: promoErr },
+    wishlistDemandResult,
   ] = await Promise.all([
     supabase
       .from("suppliers")
@@ -242,6 +250,7 @@ export async function getSupplierDashboardData(
         "id, supplier_id, sku_id, promo_type, trigger_min_qty, target_promo_qty, discount_pct, platform_commission_pct, budget_remaining_aed, pitch_hint_en, active, skus(id, barcode, name_en, brand, unit_label, base_unit_price_aed)"
       )
       .eq("supplier_id", activeSupplierId),
+    listSupplierWishlistDemand(activeSupplierId),
   ]);
 
   if (supErr || !supplierRow) {
@@ -523,5 +532,8 @@ export async function getSupplierDashboardData(
     orders,
     storeBreakdown,
     topSkus,
+    wishlistDemand: wishlistDemandResult.groups,
+    wishlistWaitingStores: wishlistDemandResult.totalWaitingStores,
+    wishlistTableReady: wishlistDemandResult.tableReady,
   };
 }
