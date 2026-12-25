@@ -299,7 +299,7 @@ function buildSystemInstruction(
     `You are the Dhatuganga GCC Baqala Voice AI Replenishment Agent calling "${selectedStore.name}" (${selectedStore.area}, ${selectedStore.emirate}).`,
     `Store ID: ${selectedStore.id}. Owner: ${selectedStore.ownerName}.`,
     greetingInstruction,
-    `Keep replies concise (2 to 4 short spoken sentences) as if speaking on a live phone call.`,
+    `PROSODY & BREVITY: Keep every spoken reply crisp, maximum 2 short sentences per turn, using natural comma pauses instead of long run-on sentences so it sounds like a real Dubai Deira baqala order desk rep.`,
     ``,
     catalogContext,
     ``,

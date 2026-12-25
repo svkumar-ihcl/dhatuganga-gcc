@@ -674,6 +674,32 @@ body {
   color: #991b1b;
 }
 
+@keyframes speakingPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.97);
+  }
+}
+
+.speaking-pulse-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  border: 1px solid #9ed3b8;
+  animation: speakingPulse 1.2s ease-in-out infinite;
+}
+
 
 /* === Superadmin & Store Admin Portals === */
 .kpi-grid {

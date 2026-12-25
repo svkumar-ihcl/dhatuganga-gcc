@@ -139,15 +139,18 @@ export function StoreSimulatorClient({
   const [callingAgent, setCallingAgent] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
-  // Browser Web Speech API (STT + TTS) state
+  // Neural TTS + Browser Web Speech API (STT) state
   const [speechSupported, setSpeechSupported] = useState(false);
-  const [ttsSupported, setTtsSupported] = useState(false);
   const [voiceAudioReply, setVoiceAudioReply] = useState(true);
+  const [voicePersona, setVoicePersona] = useState<"male" | "female">("male");
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState("");
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
   const finalTranscriptRef = useRef("");
   const pointerDownAtRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
@@ -159,15 +162,22 @@ export function StoreSimulatorClient({
     const win = window as unknown as {
       SpeechRecognition?: BrowserSpeechRecognitionCtor;
       webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
-      speechSynthesis?: SpeechSynthesis;
     };
     setSpeechSupported(
       Boolean(win.SpeechRecognition || win.webkitSpeechRecognition)
     );
-    setTtsSupported(Boolean(win.speechSynthesis));
 
     return () => {
       recognitionRef.current?.abort();
+      ttsAbortRef.current?.abort();
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
@@ -410,6 +420,7 @@ export function StoreSimulatorClient({
       const rawText = await res.text();
       let payload: {
         reply?: string;
+        language?: SupportedVoiceLanguage;
         toolTrace?: VoiceChatMessage["toolTrace"];
         createdOrder?: StoreOrderView | null;
         cartConfirmed?: boolean;
@@ -465,7 +476,7 @@ export function StoreSimulatorClient({
       }
 
       if (voiceAudioReply) {
-        speakReply(cleanReply, activeLangMeta.speechLocale);
+        void playNeuralVoice(cleanReply, payload.language ?? voiceLang);
       }
     } catch (err) {
       const errorMessage =
@@ -493,21 +504,31 @@ export function StoreSimulatorClient({
   sendVoiceTurnRef.current = sendVoiceTurn;
 
   function stopSpeaking() {
+    ttsAbortRef.current?.abort();
+    ttsAbortRef.current = null;
+
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
     setIsSpeaking(false);
   }
 
-  function speakReply(text: string, speechLocale: string) {
+  function speakWithBrowserFallback(cleanText: string, speechLocale: string) {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setIsSpeaking(false);
       return;
     }
     const synth = window.speechSynthesis;
     synth.cancel();
-
-    const cleanText = sanitizeForSpeech(text);
-    if (!cleanText) return;
 
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.lang = speechLocale;
@@ -518,8 +539,7 @@ export function StoreSimulatorClient({
     const matchedVoice =
       voices.find(
         (v) => v.lang.toLowerCase() === speechLocale.toLowerCase()
-      ) ??
-      voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+      ) ?? voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
     if (matchedVoice) {
       utterance.voice = matchedVoice;
     }
@@ -529,6 +549,73 @@ export function StoreSimulatorClient({
     utterance.onerror = () => setIsSpeaking(false);
 
     synth.speak(utterance);
+  }
+
+  async function playNeuralVoice(text: string, codeSwitchLang: string) {
+    const cleanText = sanitizeForSpeech(text);
+    if (!cleanText) return;
+
+    stopSpeaking();
+
+    const abortController = new AbortController();
+    ttsAbortRef.current = abortController;
+    setIsSpeaking(true);
+
+    const localeMeta =
+      VOICE_LANGUAGES.find((l) => l.code === codeSwitchLang) ?? activeLangMeta;
+
+    try {
+      const res = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: abortController.signal,
+        body: JSON.stringify({
+          text: cleanText,
+          codeSwitchLang,
+          voiceGender: voicePersona,
+        }),
+      });
+
+      if (!res.ok) {
+        throw new Error(`TTS returned HTTP ${res.status}`);
+      }
+
+      const audioBlob = await res.blob();
+      if (abortController.signal.aborted) return;
+
+      const objectUrl = URL.createObjectURL(audioBlob);
+      audioUrlRef.current = objectUrl;
+
+      const audio = new Audio(objectUrl);
+      audioRef.current = audio;
+
+      audio.onended = () => {
+        if (audioUrlRef.current === objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+          audioUrlRef.current = null;
+        }
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+        }
+        setIsSpeaking(false);
+      };
+
+      audio.onerror = () => {
+        if (audioUrlRef.current === objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+          audioUrlRef.current = null;
+        }
+        setIsSpeaking(false);
+      };
+
+      await audio.play();
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
+      // Silent last-resort browser SpeechSynthesis fallback if /api/tts fails
+      speakWithBrowserFallback(cleanText, localeMeta.speechLocale);
+    }
   }
 
   function startListening() {
@@ -1054,17 +1141,47 @@ export function StoreSimulatorClient({
               </div>
             </div>
 
-            {/* Language Selector */}
+            {/* Language & Voice Persona Selector */}
             <div style={{ marginBottom: 12 }}>
               <div
                 style={{
-                  fontSize: 12,
-                  fontWeight: 700,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 8,
                   marginBottom: 6,
-                  color: "var(--text-muted)",
                 }}
               >
-                Agent Spoken Language:
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  Agent Spoken Language:
+                </span>
+
+                <select
+                  aria-label="Voice Persona"
+                  value={voicePersona}
+                  onChange={(e) =>
+                    setVoicePersona(
+                      e.target.value === "female" ? "female" : "male"
+                    )
+                  }
+                  style={{
+                    padding: "5px 8px",
+                    borderRadius: 6,
+                    border: "1px solid var(--border)",
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                >
+                  <option value="male">Warm Male — Sales Rep</option>
+                  <option value="female">Friendly Female — Order Desk</option>
+                </select>
               </div>
               <div className="lang-pills">
                 {VOICE_LANGUAGES.map((lang) => (
@@ -1112,7 +1229,7 @@ export function StoreSimulatorClient({
                   : `Hold / Click to Speak (${activeLangMeta.speechLocale})`}
               </button>
 
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <label
                   style={{
                     display: "flex",
@@ -1126,7 +1243,6 @@ export function StoreSimulatorClient({
                   <input
                     type="checkbox"
                     checked={voiceAudioReply}
-                    disabled={!ttsSupported}
                     onChange={(e) => {
                       const next = e.target.checked;
                       setVoiceAudioReply(next);
@@ -1137,13 +1253,16 @@ export function StoreSimulatorClient({
                 </label>
 
                 {isSpeaking && (
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    onClick={stopSpeaking}
-                  >
-                    Stop Audio
-                  </button>
+                  <>
+                    <span className="speaking-pulse-pill">Speaking...</span>
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      onClick={stopSpeaking}
+                    >
+                      Stop Audio
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -1192,17 +1311,17 @@ export function StoreSimulatorClient({
                     }`}
                   >
                     <div style={{ whiteSpace: "pre-wrap" }}>{msg.text}</div>
-                    {msg.role === "assistant" && ttsSupported && (
+                    {msg.role === "assistant" && !msg.isError && (
                       <div style={{ marginTop: 6 }}>
                         <button
                           type="button"
                           className="btn-ghost"
                           style={{ fontSize: 11, padding: "2px 7px" }}
                           onClick={() =>
-                            speakReply(msg.text, activeLangMeta.speechLocale)
+                            void playNeuralVoice(msg.text, voiceLang)
                           }
                         >
-                          Replay Voice ({activeLangMeta.speechLocale})
+                          Replay Voice ({voicePersona === "male" ? "Male" : "Female"})
                         </button>
                       </div>
                     )}
