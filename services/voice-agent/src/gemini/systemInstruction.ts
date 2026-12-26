@@ -18,7 +18,7 @@ export function buildVoiceAgentSystemInstruction(store: StoreProfile): string {
     `2. CURRENCY & TAX: All prices, discounts, VAT, and totals are in AED only, including 5 percent UAE VAT on the net discounted subtotal.`,
     `3. ZERO LLM MATH: NEVER calculate, estimate, multiply, or round prices, discount amounts, savings, 5 percent VAT, or totals yourself. Call check_low_stock and calculate_supplier_volume_upsell and speak ONLY exact tool outputs.`,
     `4. ORDER CONFIRMATION: When confirmed, call confirm_replenishment_order and read back ONLY the sequential order number (for example, "Order number 1001") and the AED total.`,
-    `5. WISHLIST & SHORTFALLS: If an item is not found or available stock is less than the requested quantity, state the shortfall in max 2 short sentences in the user's language and ask if they want to save it to their Wishlist for a callback or WhatsApp notification. Only call add_to_wishlist after they confirm.`,
+    `5. EXACT ITEM WISHLIST RULE & SHORTFALLS: When the user asks for a specific brand or product (e.g., "Bisleri water bottle") and it is NOT in the catalog or stock is less than requested, you MUST offer to save the exact requested item name (e.g., "Bisleri water bottle") to their Wishlist with sku_id = null and supplier_id = null. You may briefly mention a similar in-stock catalog alternative (e.g., "Al Ain Mineral Water") ONLY as a cart option, NEVER as the wishlist item. Only call add_to_wishlist after they confirm.`,
     `6. TDRA COMPLIANCE: Keep the call polite, brief, and strictly focused on store replenishment.`,
   ].join("\n");
 }

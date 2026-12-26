@@ -356,10 +356,11 @@ function buildSystemInstruction(
     `   - If the user says "confirm order" (in any language) and the CURRENT UI ORDER CART is non-empty, immediately call \`confirm_current_cart\`.`,
     `   - If the user specifies particular items to confirm immediately, call \`confirm_replenishment_order\`.`,
     `   - When confirmed, read back ONLY the sequential order number (for example, "Order number 1006") and the AED total. NEVER read a UUID aloud.`,
-    `7. WISHLIST & SHORTFALL HANDLING:`,
-    `   - Whenever \`search_catalog\` returns zero matches OR available \`warehouseStockQty\` is less than the user's requested quantity, explicitly tell the user the exact shortfall in max 2 short sentences matching their spoken language.`,
-    `   - Ask clearly if they want to save the item and quantity to their Wishlist so Dhatuganga can call back or notify them on WhatsApp once it is available.`,
-    `   - ONLY invoke \`add_to_wishlist\` after the user confirms. After saving, read back the item name, quantity, and notification channel cleanly without symbols or markdown.`,
+    `7. EXACT ITEM WISHLIST RULE & SHORTFALL HANDLING:`,
+    `   - Whenever the user asks for a specific brand or product (e.g., "Bisleri water bottle") and \`search_catalog\` does NOT have that exact brand/item in stock (or available \`warehouseStockQty\` is less than the requested quantity), you MUST offer to save the **exact requested item name** (e.g., "Bisleri water bottle") to their Wishlist with \`sku_id = null\` and \`supplier_id = null\` (or the relevant supplier if known).`,
+    `   - You may briefly mention a similar in-stock alternative from the catalog (e.g., "hamare paas Al Ain Mineral Water available hai") ONLY as a cart option, NEVER as the wishlist item.`,
+    `   - Example response when asked "bisleri water bottle hai kya?": "Bhai, Bisleri water bottle abhi catalog mein nahi hai. Kya main Bisleri water bottle aapke wishlist mein save kar doon taaki stock aate hi call ya WhatsApp par bata sakein? Agar abhi chahiye, toh Al Ain Mineral Water 24 bottles ka case cart mein add kar sakta hoon."`,
+    `   - ONLY invoke \`add_to_wishlist\` after the user confirms. Always pass the user's exact requested brand/product string in \`itemName\`, and leave \`skuId\` and \`supplierId\` omitted/null when the exact brand is not in \`skus\`. After saving, read back the item name, quantity, and notification channel cleanly without symbols or markdown.`,
   ].join("\n");
 }
 
@@ -827,14 +828,33 @@ async function executeSimTool(params: {
     const notifyChannel: NotifyChannel =
       channelRaw === "call" || channelRaw === "whatsapp" ? channelRaw : "both";
 
+    // Only link a catalog SKU if the exact requested brand/product matches an SKU in catalog;
+    // never substitute a different brand (e.g., Al Ain for Bisleri) into the wishlist skuId.
     const matchedSku = findMatchingInventoryOrPromo(storeData, itemName);
+    const normalizedRequested = itemName.toLowerCase();
+    const requestedTokens = normalizedRequested.split(/\s+/).filter((t) => t.length >= 3);
+    const matchedNameLower = matchedSku?.nameEn.toLowerCase() ?? "";
+    const isExactBrandOrProductMatch =
+      Boolean(matchedSku) &&
+      requestedTokens.length > 0 &&
+      requestedTokens.every((token) => matchedNameLower.includes(token));
+
+    const resolvedSkuId = args.skuId
+      ? String(args.skuId)
+      : isExactBrandOrProductMatch
+        ? matchedSku?.skuId ?? null
+        : null;
+    const resolvedSupplierId = args.supplierId
+      ? String(args.supplierId)
+      : null;
+
     const wishlistItem = await createWishlistItem({
       storeId: storeData.selectedStore.id,
-      requestedItemName: itemName || matchedSku?.nameEn || "Requested Item",
+      requestedItemName: itemName || "Requested Item",
       requestedQty: requestedQty > 0 ? requestedQty : 1,
       unit,
-      skuId: args.skuId ? String(args.skuId) : matchedSku?.skuId ?? null,
-      supplierId: args.supplierId ? String(args.supplierId) : null,
+      skuId: resolvedSkuId,
+      supplierId: resolvedSupplierId,
       notifyChannel,
     });
 
