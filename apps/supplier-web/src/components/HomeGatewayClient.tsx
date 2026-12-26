@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import type { SessionUser } from "@/lib/auth";
+import { PartnerAuthCard } from "@/components/PartnerAuthCard";
+import { getSupabaseBrowserClient } from "@/lib/supabaseBrowser";
 
 const TRADE_CATEGORIES = [
   {
@@ -38,48 +40,15 @@ export function HomeGatewayClient({
   sessionUser: SessionUser | null;
 }) {
   const router = useRouter();
-  const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  async function handleSignIn(targetEmail: string, targetRoute?: string) {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: targetEmail }),
-      });
-
-      const payload = (await res.json()) as {
-        user?: { role: string };
-        error?: string;
-      };
-
-      if (!res.ok || !payload.user) {
-        throw new Error(payload.error ?? "Sign in failed.");
-      }
-
-      const defaultRoute =
-        payload.user.role === "superadmin"
-          ? "/superadmin"
-          : payload.user.role === "supplier"
-          ? "/supplier"
-          : "/admin";
-
-      router.push(targetRoute || defaultRoute);
-      router.refresh();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Sign in failed.");
-    } finally {
-      setLoading(false);
-    }
-  }
 
   async function handleLogout() {
     setLoading(true);
     try {
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        await supabase.auth.signOut();
+      }
       await fetch("/api/auth/logout", { method: "POST" });
       router.refresh();
     } finally {
@@ -168,137 +137,16 @@ export function HomeGatewayClient({
           </div>
         </div>
 
-        {/* Embedded Sign-In Card */}
-        <aside id="gateway-login" className="card">
-          <div className="card-header" style={{ marginBottom: 10 }}>
-            <div>
-              <h2 className="card-title">Partner Sign In</h2>
-              <p className="card-subtitle">
-                Authenticate once to access your role-protected workspace.
-              </p>
-            </div>
-          </div>
-
-          {sessionUser ? (
-            <div className="form-stack">
-              <div className="alert alert-success">
-                Signed in as <strong>{sessionUser.fullName}</strong> (
-                {sessionUser.role})
-              </div>
-              <Link
-                href={activePortalHref}
-                className="btn-primary"
-                style={{ textAlign: "center", textDecoration: "none" }}
-              >
-                Continue to {activePortalHref}
-              </Link>
-              <button
-                type="button"
-                className="btn-ghost"
-                disabled={loading}
-                onClick={handleLogout}
-              >
-                Switch Account / Logout
-              </button>
-            </div>
-          ) : (
-            <>
-              <form
-                className="form-stack"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (email.trim()) {
-                    void handleSignIn(email.trim());
-                  }
-                }}
-              >
-                <div className="field">
-                  <label htmlFor="homeEmail">Partner Email</label>
-                  <input
-                    id="homeEmail"
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="supplier@dhatuganga.shop"
-                  />
-                </div>
-
-                {errorMsg && <div className="alert alert-error">{errorMsg}</div>}
-
-                <button type="submit" className="btn-primary" disabled={loading}>
-                  {loading ? "Signing In..." : "Sign In"}
-                </button>
-              </form>
-
-              <div
-                style={{
-                  marginTop: 14,
-                  paddingTop: 12,
-                  borderTop: "1px solid var(--border)",
-                }}
-              >
-                <div
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    textTransform: "uppercase",
-                    color: "var(--text-muted)",
-                    marginBottom: 8,
-                  }}
-                >
-                  Instant Partner Access
-                </div>
-                <div className="form-stack" style={{ gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={loading}
-                    onClick={() =>
-                      handleSignIn("supplier@dhatuganga.shop", "/supplier")
-                    }
-                    style={{ textAlign: "left" }}
-                  >
-                    <strong>Wholesaler Portal</strong> → /supplier
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={loading}
-                    onClick={() =>
-                      handleSignIn("salim@almadinamart.ae", "/admin")
-                    }
-                    style={{ textAlign: "left" }}
-                  >
-                    <strong>Store Owner Admin</strong> → /admin
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={loading}
-                    onClick={() =>
-                      handleSignIn("salim@almadinamart.ae", "/store")
-                    }
-                    style={{ textAlign: "left" }}
-                  >
-                    <strong>Store Replenishment &amp; Voice AI</strong> → /store
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={loading}
-                    onClick={() =>
-                      handleSignIn("admin@dhatuganga.shop", "/superadmin")
-                    }
-                    style={{ textAlign: "left" }}
-                  >
-                    <strong>Superadmin Console</strong> → /superadmin
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </aside>
+        {/* Embedded Email + Password Sign-In & Sign-Up Card */}
+        <Suspense
+          fallback={
+            <aside className="card">
+              <div className="card-subtitle">Loading sign-in...</div>
+            </aside>
+          }
+        >
+          <PartnerAuthCard sessionUser={sessionUser} />
+        </Suspense>
       </section>
 
       {/* Trade & Catalog Showcase Grid */}
@@ -347,7 +195,7 @@ export function HomeGatewayClient({
         </div>
       </section>
 
-      {/* Two-Sided Role Entry Cards */}
+      {/* Two-Sided Role Overview Cards (no unauthenticated bypass links) */}
       <section id="compliance" className="role-entry-grid">
         <div className="card">
           <span className="brand-eyebrow">Baqala &amp; Mini Marts</span>
@@ -359,14 +207,22 @@ export function HomeGatewayClient({
             Hinglish, Arabic, or Manglish, and manage sequential #1001+
             deliveries with deterministic AED + 5% UAE VAT receipts.
           </p>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <Link href="/store" className="nav-link nav-link-active">
-              Open Store &amp; Voice AI (/store)
-            </Link>
-            <Link href="/admin" className="nav-link">
-              Open Store Admin (/admin)
-            </Link>
-          </div>
+          {sessionUser &&
+          (sessionUser.role === "store_owner" ||
+            sessionUser.role === "superadmin") ? (
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <Link href="/store" className="nav-link nav-link-active">
+                Open Store &amp; Voice AI
+              </Link>
+              <Link href="/admin" className="nav-link">
+                Open Store Admin
+              </Link>
+            </div>
+          ) : (
+            <a href="#gateway-login" className="nav-link nav-link-active">
+              Sign In as Store Owner
+            </a>
+          )}
         </div>
 
         <div className="card">
@@ -379,9 +235,17 @@ export function HomeGatewayClient({
             bulk-upload SKU catalogs &amp; 1-month warehouse stock via CSV, and
             reach opted-in UAE baqalas within TDRA hours.
           </p>
-          <Link href="/supplier" className="nav-link nav-link-active">
-            Open Supplier Portal (/supplier)
-          </Link>
+          {sessionUser &&
+          (sessionUser.role === "supplier" ||
+            sessionUser.role === "superadmin") ? (
+            <Link href="/supplier" className="nav-link nav-link-active">
+              Open Supplier Portal
+            </Link>
+          ) : (
+            <a href="#gateway-login" className="nav-link nav-link-active">
+              Sign In as Supplier
+            </a>
+          )}
         </div>
       </section>
 

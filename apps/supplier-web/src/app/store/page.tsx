@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 export default async function BaqalaStorePage() {
   const sessionUser = await getServerSession();
   if (!sessionUser) {
-    redirect("/login?next=/store");
+    redirect("/?next=/store");
   }
 
   if (sessionUser.role !== "store_owner" && sessionUser.role !== "superadmin") {

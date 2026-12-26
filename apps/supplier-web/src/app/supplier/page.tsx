@@ -14,7 +14,7 @@ export default async function SupplierPortalPage({
 }) {
   const sessionUser = await getServerSession();
   if (!sessionUser) {
-    redirect("/login?next=/supplier");
+    redirect("/?next=/supplier");
   }
 
   if (sessionUser.role !== "supplier" && sessionUser.role !== "superadmin") {

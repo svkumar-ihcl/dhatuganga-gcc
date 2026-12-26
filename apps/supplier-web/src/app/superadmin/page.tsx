@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 export default async function SuperadminPage() {
   const session = await getServerSession();
   if (!session) {
-    redirect("/login?next=/superadmin");
+    redirect("/?next=/superadmin");
   }
 
   if (session.role !== "superadmin") {

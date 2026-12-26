@@ -27,7 +27,7 @@ export default async function StoreAdminPage({
 }) {
   const session = await getServerSession();
   if (!session) {
-    redirect("/login?next=/admin");
+    redirect("/?next=/admin");
   }
 
   const supabase = getSupabaseAdminClient();
