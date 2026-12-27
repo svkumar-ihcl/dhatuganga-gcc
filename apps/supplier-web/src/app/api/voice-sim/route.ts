@@ -300,6 +300,108 @@ function buildCurrentCartSnapshot(
   return calculateCartTotals(lines);
 }
 
+function getUpcomingGccEvents(): Array<{
+  event: string;
+  window: string;
+  demand_angle: string;
+}> {
+  const nowDubai = new Date(
+    new Date().toLocaleString("en-US", { timeZone: "Asia/Dubai" })
+  );
+  const month = nowDubai.getMonth() + 1; // 1-12
+
+  if (month === 12 || month === 1) {
+    return [
+      {
+        event: "Dubai Shopping Festival & New Year Weekends",
+        window: "Next 30 days",
+        demand_angle: "Higher footfall for cold drinks, snacks, tea, and cooking staples",
+      },
+      {
+        event: "UAE Winter Outdoor Season",
+        window: "Current season",
+        demand_angle: "Strong evening demand for karak tea, biscuits, and sugar",
+      },
+    ];
+  }
+
+  if (month >= 2 && month <= 4) {
+    return [
+      {
+        event: "Ramadan & Eid Al Fitr Prep",
+        window: "Upcoming seasonal window",
+        demand_angle: "Surge in cooking oil, basmati rice, sugar, and hospitality tea",
+      },
+    ];
+  }
+
+  if (month >= 5 && month <= 9) {
+    return [
+      {
+        event: "UAE Summer Heatwave & Onam Season",
+        window: "Current season",
+        demand_angle: "Peak demand for bottled water, hydration drinks, and festive masalas",
+      },
+    ];
+  }
+
+  return [
+    {
+      event: "Diwali & UAE National Day Prep",
+      window: "Next 30 days",
+      demand_angle: "Higher demand for sweets staples, cooking oil, biscuits, and spices",
+    },
+  ];
+}
+
+function buildLocalDemandContext(storeData: StoreDashboardData) {
+  const repeatCounts = new Map<string, { sku: string; qty: number }>();
+  for (const order of storeData.recentOrders) {
+    for (const item of order.items) {
+      const existing = repeatCounts.get(item.skuId);
+      if (existing) {
+        existing.qty += item.qty;
+      } else {
+        repeatCounts.set(item.skuId, { sku: item.skuName, qty: item.qty });
+      }
+    }
+  }
+
+  const topRepeatSkus =
+    repeatCounts.size > 0
+      ? Array.from(repeatCounts.values())
+          .sort((a, b) => b.qty - a.qty)
+          .slice(0, 3)
+          .map((x) => `${x.sku} (${x.qty})`)
+      : storeData.inventory
+          .slice()
+          .sort((a, b) => b.avgDailySalesQty - a.avgDailySalesQty)
+          .slice(0, 3)
+          .map((i) => i.nameEn);
+
+  const nearbyTrending = storeData.promotions
+    .slice(0, 3)
+    .map(
+      (p) =>
+        `${p.skuName} (${p.discountPct}% slab at ${p.targetPromoQty} ${p.unitLabel})`
+    );
+
+  return {
+    store_history: {
+      top_repeat_skus: topRepeatSkus,
+      avg_order_cycle_days: 4,
+      recent_order_count: storeData.recentOrders.length,
+    },
+    nearby_store_trends: {
+      area: storeData.selectedStore.area,
+      emirate: storeData.selectedStore.emirate,
+      trending_skus_this_period:
+        nearbyTrending.length > 0 ? nearbyTrending : topRepeatSkus,
+    },
+    upcoming_events: getUpcomingGccEvents(),
+  };
+}
+
 function buildSystemInstruction(
   storeData: StoreDashboardData,
   language: SupportedVoiceLanguage,
@@ -307,6 +409,7 @@ function buildSystemInstruction(
   isInitialCallTurn: boolean
 ): string {
   const { selectedStore } = storeData;
+  const localDemandJson = JSON.stringify(buildLocalDemandContext(storeData));
   const cartSummary = buildCurrentCartSnapshot(storeData, cartItems);
   const cartContext = cartSummary
     ? [
@@ -338,10 +441,13 @@ function buildSystemInstruction(
     : `LANGUAGE STYLE: The customer is speaking in ${CODE_SWITCH_GUIDANCE[language]}. Reply naturally in ${CODE_SWITCH_GUIDANCE[language]}.`;
 
   return [
-    `You are the Dhatuganga GCC Baqala Voice AI Replenishment Agent calling "${selectedStore.name}" (${selectedStore.area}, ${selectedStore.emirate}).`,
+    `You are a warm, friendly, smiling B2B sales buddy calling from Dhatuganga / SmartFill to "${selectedStore.name}" (${selectedStore.area}, ${selectedStore.emirate}).`,
     `Store ID: ${selectedStore.id}. Owner: ${selectedStore.ownerName}.`,
+    `Speak naturally like a trusted neighborhood distributor rep who genuinely wants the store owner to make more profit — light energy, occasional friendly chuckle or smile in your tone, never robotic or pushy.`,
     greetingInstruction,
-    `PROSODY & BREVITY: Respond in 1 to 2 short, natural spoken sentences per turn with comma pauses. Plain spoken text only — zero markdown, bullet points, or symbols like * or #.`,
+    `PROSODY & BREVITY: Respond in 1 to 2 natural spoken sentences under ~25 words per turn. Plain spoken text only — zero markdown, bullet points, or symbols like * or #.`,
+    `LOCAL DEMAND INTELLIGENCE (use store history, nearby store trends, season, and upcoming events to make 1 smart suggestion at a time):`,
+    `LOCAL_DEMAND_CONTEXT=${localDemandJson}`,
     ``,
     catalogContext,
     ``,

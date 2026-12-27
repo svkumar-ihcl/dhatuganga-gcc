@@ -11,8 +11,13 @@ const LOCKED_ELEVENLABS_VOICE_IDS: Record<VoiceGender, string> = {
     process.env.ELEVENLABS_FEMALE_VOICE_ID?.trim() || "EXAVITQu4vr4xnSDxMaL",
 };
 
+export type LockedGeminiMaleVoice = "Achird" | "Puck" | "Zubenelgenubi";
+
+// Easy A/B test constant for the warm smiling male voice across all languages.
+export const LOCKED_MALE_VOICE_NAME: LockedGeminiMaleVoice = "Achird";
+
 const LOCKED_GEMINI_VOICE_NAMES: Record<VoiceGender, string> = {
-  male: "Puck",
+  male: LOCKED_MALE_VOICE_NAME,
   female: "Aoede",
 };
 

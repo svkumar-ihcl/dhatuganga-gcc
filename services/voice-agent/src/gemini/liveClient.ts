@@ -12,6 +12,9 @@ if (typeof globalThis.WebSocket === "undefined") {
   globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
 }
 
+export type LockedGeminiMaleVoice = "Achird" | "Puck" | "Zubenelgenubi";
+export const LOCKED_LIVE_VOICE_NAME: LockedGeminiMaleVoice = "Achird";
+
 export interface StartVoiceSessionOptions {
   storeId: string;
   now?: Date;
@@ -48,6 +51,13 @@ export async function startOutboundVoiceSession(
     model: env.geminiLiveModel,
     config: {
       responseModalities: [Modality.AUDIO],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: LOCKED_LIVE_VOICE_NAME,
+          },
+        },
+      },
       systemInstruction: {
         parts: [{ text: buildVoiceAgentSystemInstruction(store) }],
       },
