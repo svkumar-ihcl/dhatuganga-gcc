@@ -991,11 +991,13 @@ async function callGeminiGenerateContent(params: {
 }) {
   const modelsToTry = [
     process.env.GEMINI_SIM_MODEL?.trim(),
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
   ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
 
   let lastStatus = 500;
+  let lastErrorBody = "";
 
   for (const model of modelsToTry) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
@@ -1036,10 +1038,15 @@ async function callGeminiGenerateContent(params: {
         }
 
         lastStatus = res.status;
+        const errBody = await res.text().catch(() => "");
+        lastErrorBody = errBody;
+        console.error("Voice-sim upstream error:", {
+          status: res.status,
+          model,
+          body: errBody.slice(0, 500),
+        });
+
         if (res.status === 503 || res.status === 429) {
-          console.warn(
-            `[voice-sim] Model ${model} returned HTTP ${res.status} (attempt ${attempt + 1}).`
-          );
           if (attempt === 0) {
             await new Promise((r) => setTimeout(r, 600));
             continue;
@@ -1052,7 +1059,7 @@ async function callGeminiGenerateContent(params: {
         }
 
         throw new Error(
-          `Voice AI service returned HTTP ${res.status}. Please try again shortly.`
+          `Voice AI service returned HTTP ${res.status} (${model}): ${errBody.slice(0, 180)}`
         );
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") {
@@ -1070,7 +1077,7 @@ async function callGeminiGenerateContent(params: {
   const finalErr = new Error(
     lastStatus === 429 || lastStatus === 503
       ? "Voice AI is temporarily busy (rate limit or service spike). Please retry in a few seconds."
-      : `Voice AI model is currently unavailable (HTTP ${lastStatus}).`
+      : `Voice AI model is currently unavailable (HTTP ${lastStatus}): ${lastErrorBody.slice(0, 180)}`
   ) as Error & { statusCode?: number };
   finalErr.statusCode = lastStatus === 429 || lastStatus === 503 ? lastStatus : 500;
   throw finalErr;
