@@ -133,9 +133,15 @@ export function StoreSimulatorClient({
 
   // Cart state
   const [cart, setCart] = useState<CartLineState[]>([]);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [cartPulse, setCartPulse] = useState(false);
+  const [cartToast, setCartToast] = useState<string | null>(null);
   const [placingOrder, setPlacingOrder] = useState(false);
   const [orderMessage, setOrderMessage] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
+  const cartFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
 
   // Voice simulator state
   const [voiceLang, setVoiceLang] = useState<SupportedVoiceLanguage>(
@@ -176,6 +182,9 @@ export function StoreSimulatorClient({
     );
 
     return () => {
+      if (cartFeedbackTimerRef.current) {
+        clearTimeout(cartFeedbackTimerRef.current);
+      }
       recognitionRef.current?.abort();
       ttsAbortRef.current?.abort();
       if (audioRef.current) {
@@ -278,6 +287,30 @@ export function StoreSimulatorClient({
     }).catch(() => undefined);
   }
 
+  useEffect(() => {
+    if (!cartOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setCartOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cartOpen]);
+
+  function triggerCartFeedback(itemLabel: string) {
+    setCartPulse(false);
+    requestAnimationFrame(() => setCartPulse(true));
+    setCartToast(`Added ${itemLabel} to Cart`);
+    if (cartFeedbackTimerRef.current) {
+      clearTimeout(cartFeedbackTimerRef.current);
+    }
+    cartFeedbackTimerRef.current = setTimeout(() => {
+      setCartPulse(false);
+      setCartToast(null);
+    }, 1800);
+  }
+
   function addInventoryItemToCart(item: StoreInventoryView, qty: number) {
     if (qty <= 0) return;
     setOrderMessage(null);
@@ -307,6 +340,7 @@ export function StoreSimulatorClient({
       }
       return [...prev, nextLine];
     });
+    triggerCartFeedback(item.nameEn);
   }
 
   function acceptPromotionUpsell(promo: StorePromotionView) {
@@ -329,6 +363,7 @@ export function StoreSimulatorClient({
       }
       return [...prev, nextLine];
     });
+    triggerCartFeedback(promo.skuName);
   }
 
   function removeFromCart(skuId: string) {
@@ -749,7 +784,7 @@ export function StoreSimulatorClient({
 
   return (
     <div className="portal-shell">
-      <header className="topbar">
+      <header className="topbar store-topbar">
         <div>
           <span className="brand-eyebrow">
             GCC Baqala App • Store &amp; Voice AI Simulator
@@ -762,33 +797,83 @@ export function StoreSimulatorClient({
           </p>
         </div>
 
-        <PortalNav activePath="/store" sessionUser={sessionUser} />
+        <div className="header-actions-wrap">
+          <PortalNav activePath="/store" sessionUser={sessionUser} />
+          <button
+            type="button"
+            className={`cart-trigger-btn ${
+              cartPulse ? "cart-trigger-pulse" : ""
+            }`}
+            onClick={() => setCartOpen(true)}
+            aria-label="Open Order Cart"
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="9" cy="21" r="1" />
+              <circle cx="20" cy="21" r="1" />
+              <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
+            </svg>
+            <span className="cart-count-badge">{cart.length}</span>
+            <span className="cart-total-label">
+              {formatAed(cartSummary.totalAed)}
+            </span>
+          </button>
+        </div>
       </header>
 
+      {cartToast && (
+        <div className="cart-toast-pill" role="status" aria-live="polite">
+          {cartToast}
+        </div>
+      )}
+
       {/* Store Selector Bar */}
-      <section className="store-toolbar" aria-label="Store Selector">
+      <section className="store-toolbar-modern" aria-label="Store Selector">
         <div className="store-select-group">
-          <label htmlFor="storeSelector" style={{ fontWeight: 700, fontSize: 13 }}>
-            Select Baqala:
-          </label>
-          <select
-            id="storeSelector"
-            value={data.selectedStore.id}
-            disabled={loadingStore}
-            onChange={(e) => refreshStore(e.target.value)}
-          >
-            {data.stores.map((store) => (
-              <option key={store.id} value={store.id}>
-                {store.name} ({store.emirate})
-              </option>
-            ))}
-          </select>
-          <span className="pill">
-            Owner: {data.selectedStore.ownerName} • {data.selectedStore.phoneE164}
-          </span>
+          {sessionUser?.role === "store_owner" ? (
+            <div className="store-locked-badge">
+              <span>
+                {data.selectedStore.name} ({data.selectedStore.emirate})
+              </span>
+            </div>
+          ) : (
+            <>
+              <label
+                htmlFor="storeSelector"
+                style={{ fontWeight: 700, fontSize: 13 }}
+              >
+                Select Baqala:
+              </label>
+              <select
+                id="storeSelector"
+                value={data.selectedStore.id}
+                disabled={loadingStore}
+                onChange={(e) => refreshStore(e.target.value)}
+              >
+                {data.stores.map((store) => (
+                  <option key={store.id} value={store.id}>
+                    {store.name} ({store.emirate})
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div className="store-pills-row">
+          <span className="pill">
+            Owner: {data.selectedStore.ownerName} •{" "}
+            {data.selectedStore.phoneE164}
+          </span>
           <span
             className={`pill ${
               lowStockItems.length > 0 ? "" : "pill-green"
@@ -802,9 +887,9 @@ export function StoreSimulatorClient({
         </div>
       </section>
 
-      <main className="store-layout">
-        {/* Left Column: Inventory + Promotions + Cart + Recent Orders */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <main className="store-grid-layout">
+        {/* Main Column (order-2 on mobile, order-1 col-span-7 on desktop) */}
+        <div className="store-main-col">
           {/* 1. Store Inventory & Low-Stock Alerts */}
           <section className="card">
             <div className="card-header">
@@ -816,62 +901,83 @@ export function StoreSimulatorClient({
                   SKUs with under 4 days remaining trigger replenishment alerts.
                 </p>
               </div>
+              <span className="pill">
+                {data.inventory.length} SKUs • Scroll
+              </span>
             </div>
 
-            <div className="form-stack">
-              {data.inventory.map((item) => (
-                <div
-                  key={item.id}
-                  className={`inv-row ${item.isLowStock ? "inv-row-low" : ""}`}
-                >
-                  <div style={{ flex: "1 1 220px" }}>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <strong>{item.nameEn}</strong>
-                      {item.isNewLaunch ? (
-                        <span className="badge-cross-sell">New Launch</span>
-                      ) : item.isLowStock ? (
-                        <span className="badge-low">
-                          Low Stock • {item.daysRemaining}d left
-                        </span>
-                      ) : (
-                        <span className="badge-ok">
-                          {item.daysRemaining}d cover
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: "var(--text-muted)",
-                        marginTop: 4,
-                      }}
-                    >
-                      Stock: <strong>{item.currentStockQty} {item.unitLabel}</strong>{" "}
-                      • Demand: {item.avgDailySalesQty}/{item.unitLabel}/day •{" "}
-                      {formatAed(item.unitPriceAed)}/{item.unitLabel}
-                    </div>
-                  </div>
+            <div className="store-scroll-list">
+              <div className="sku-list">
+                {data.inventory.map((item) => {
+                  const isCritical =
+                    !item.isNewLaunch && item.isLowStock && item.daysRemaining < 2;
+                  const cardVariant = item.isNewLaunch
+                    ? ""
+                    : isCritical
+                      ? "sku-card-urgent"
+                      : item.isLowStock
+                        ? "sku-card-low"
+                        : "";
 
-                  {item.recommendedOrderQty > 0 && (
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      onClick={() =>
-                        addInventoryItemToCart(item, item.recommendedOrderQty)
-                      }
-                    >
-                      + Order {item.recommendedOrderQty} {item.unitLabel}
-                    </button>
-                  )}
-                </div>
-              ))}
+                  return (
+                    <div key={item.id} className={`sku-card ${cardVariant}`}>
+                      <div className="sku-card-top">
+                        <span className="sku-card-title">{item.nameEn}</span>
+                        {item.isNewLaunch ? (
+                          <span className="badge-cross-sell">New Launch</span>
+                        ) : isCritical ? (
+                          <span className="badge-urgent">
+                            Critical • {item.daysRemaining}d left
+                          </span>
+                        ) : item.isLowStock ? (
+                          <span className="badge-low">
+                            Low Stock • {item.daysRemaining}d left
+                          </span>
+                        ) : (
+                          <span className="badge-ok">
+                            {item.daysRemaining}d cover
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="sku-card-bottom">
+                        <div className="sku-card-meta">
+                          <span>
+                            Stock:{" "}
+                            <strong>
+                              {item.currentStockQty} {item.unitLabel}
+                            </strong>
+                          </span>
+                          <span>
+                            Demand: {item.avgDailySalesQty}/{item.unitLabel}/day
+                          </span>
+                          <span>
+                            Unit:{" "}
+                            <strong>
+                              {formatAed(item.unitPriceAed)}/{item.unitLabel}
+                            </strong>
+                          </span>
+                        </div>
+
+                        {item.recommendedOrderQty > 0 && (
+                          <button
+                            type="button"
+                            className="btn-ghost sku-order-btn"
+                            onClick={() =>
+                              addInventoryItemToCart(
+                                item,
+                                item.recommendedOrderQty
+                              )
+                            }
+                          >
+                            + Order {item.recommendedOrderQty} {item.unitLabel}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </section>
 
@@ -888,9 +994,13 @@ export function StoreSimulatorClient({
                   VAT pricing.
                 </p>
               </div>
+              <span className="pill">
+                {data.promotions.length} Promos • Scroll
+              </span>
             </div>
 
-            <div className="offer-list">
+            <div className="store-scroll-list">
+              <div className="offer-list">
               {data.promotions.map((promo) => {
                 const isCrossSell =
                   promo.promoType === PROMO_TYPES.NEW_BRAND_BONUS;
@@ -977,112 +1087,107 @@ export function StoreSimulatorClient({
                   </article>
                 );
               })}
+              </div>
             </div>
           </section>
 
-          {/* 3. Cart Summary (Deterministic AED + 5% VAT) */}
+          {/* My Wishlist (Back-in-Stock & Demand Capture) */}
+          <MyWishlistCard
+            storeId={data.selectedStore.id}
+            items={wishlistItems}
+            tableReady={wishlistTableReady}
+            onItemsChange={setWishlistItems}
+          />
+
+          {/* Confirmed Orders Persisted in Supabase */}
           <section className="card">
             <div className="card-header">
               <div>
-                <h2 className="card-title">Order Cart (AED + 5% UAE VAT)</h2>
+                <h2 className="card-title">
+                  Recent Confirmed Orders ({data.recentOrders.length})
+                </h2>
                 <p className="card-subtitle">
-                  Calculated deterministically in integer fils and saved to
-                  PostgreSQL `orders` &amp; `order_items`.
+                  Live rows from Supabase `orders` &amp; `order_items`.
                 </p>
               </div>
             </div>
 
-            {cart.length === 0 ? (
+            {data.recentOrders.length === 0 ? (
               <p className="card-subtitle">
-                Cart is empty. Add a low-stock SKU or click{" "}
-                <strong>Accept Upsell</strong> above.
+                No orders yet for {data.selectedStore.name}. Confirm from the
+                cart or via the Voice AI simulator.
               </p>
             ) : (
               <div className="form-stack">
-                {cartSummary.lines.map((line) => (
-                  <div key={line.skuId} className="inv-row">
-                    <div>
-                      <strong>{line.skuName}</strong>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        {line.qty} {line.unitLabel} ×{" "}
-                        {formatAed(line.unitPriceAed)}
-                        {line.discountPct > 0
-                          ? ` (-${line.discountPct}% / -${formatAed(
-                              line.discountAed
-                            )})`
-                          : ""}
-                      </div>
-                    </div>
+                {data.recentOrders.map((order) => (
+                  <div key={order.id} className="offer-card">
                     <div
                       style={{
                         display: "flex",
-                        alignItems: "center",
-                        gap: 10,
+                        justifyContent: "space-between",
+                        gap: 8,
+                        flexWrap: "wrap",
                       }}
                     >
-                      <strong>{formatAed(line.netLineAed)}</strong>
-                      <button
-                        type="button"
-                        className="btn-ghost"
-                        onClick={() => removeFromCart(line.skuId)}
-                      >
-                        Remove
-                      </button>
+                      <div>
+                        <span className="status-badge status-active">
+                          {order.sourceChannel} • {order.status}
+                        </span>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 700,
+                            color: "var(--text)",
+                            marginTop: 4,
+                          }}
+                        >
+                          Order #{order.storeOrderNumber} •{" "}
+                          {order.fulfillmentStatus}
+                        </div>
+                      </div>
+                      <strong style={{ fontSize: 16 }}>
+                        {formatAed(order.totalAed)}
+                      </strong>
+                    </div>
+
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: "var(--text-muted)",
+                        marginTop: 8,
+                      }}
+                    >
+                      {order.items
+                        .map(
+                          (it) =>
+                            `${it.qty} ${it.unitLabel} ${it.skuName}${
+                              it.discountAed > 0
+                                ? ` (-${formatAed(it.discountAed)})`
+                                : ""
+                            }`
+                        )
+                        .join(" • ")}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: "var(--text-muted)",
+                        marginTop: 4,
+                      }}
+                    >
+                      Subtotal: {formatAed(order.subtotalAed)} • Discount: -
+                      {formatAed(order.discountAed)} • 5% VAT:{" "}
+                      {formatAed(order.vatAed)}
                     </div>
                   </div>
                 ))}
-
-                <div className="preview-box">
-                  <div className="preview-line">
-                    <span>Gross Subtotal</span>
-                    <strong>{formatAed(cartSummary.grossSubtotalAed)}</strong>
-                  </div>
-                  <div className="preview-line">
-                    <span>Supplier Discounts</span>
-                    <strong>-{formatAed(cartSummary.discountAed)}</strong>
-                  </div>
-                  <div className="preview-line">
-                    <span>Net Taxable Subtotal</span>
-                    <strong>{formatAed(cartSummary.netSubtotalAed)}</strong>
-                  </div>
-                  <div className="preview-line">
-                    <span>UAE VAT (5%)</span>
-                    <strong>{formatAed(cartSummary.vatAed)}</strong>
-                  </div>
-                  <div className="preview-total">
-                    <span>Grand Total</span>
-                    <span>{formatAed(cartSummary.totalAed)}</span>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={placingOrder}
-                  onClick={handleConfirmCartOrder}
-                >
-                  {placingOrder
-                    ? "Saving Order to Supabase..."
-                    : `Confirm Order (${formatAed(cartSummary.totalAed)})`}
-                </button>
-              </div>
-            )}
-
-            {orderError && (
-              <div className="alert alert-error" style={{ marginTop: 10 }}>
-                {orderError}
-              </div>
-            )}
-            {orderMessage && (
-              <div className="alert alert-success" style={{ marginTop: 10 }}>
-                {orderMessage}
               </div>
             )}
           </section>
         </div>
 
-        {/* Right Column: Live Gemini AI Voice Simulator + Recent Orders */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+        {/* Right Column (order-1 on mobile, order-2 col-span-5 sticky on desktop): Intact Test Live Gemini AI Agent */}
+        <div className="store-voice-col">
           <section className="card">
             <div className="card-header">
               <div>
@@ -1403,101 +1508,135 @@ export function StoreSimulatorClient({
               </form>
             </div>
           </section>
-
-          {/* My Wishlist (Back-in-Stock & Demand Capture) */}
-          <MyWishlistCard
-            storeId={data.selectedStore.id}
-            items={wishlistItems}
-            tableReady={wishlistTableReady}
-            onItemsChange={setWishlistItems}
-          />
-
-          {/* Confirmed Orders Persisted in Supabase */}
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">
-                  Recent Confirmed Orders ({data.recentOrders.length})
-                </h2>
-                <p className="card-subtitle">
-                  Live rows from Supabase `orders` &amp; `order_items`.
-                </p>
-              </div>
-            </div>
-
-            {data.recentOrders.length === 0 ? (
-              <p className="card-subtitle">
-                No orders yet for {data.selectedStore.name}. Confirm from the
-                cart or via the Voice AI simulator.
-              </p>
-            ) : (
-              <div className="form-stack">
-                {data.recentOrders.map((order) => (
-                  <div key={order.id} className="offer-card">
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <div>
-                        <span className="status-badge status-active">
-                          {order.sourceChannel} • {order.status}
-                        </span>
-                        <div
-                          style={{
-                            fontSize: 13,
-                            fontWeight: 700,
-                            color: "var(--text)",
-                            marginTop: 4,
-                          }}
-                        >
-                          Order #{order.storeOrderNumber} • {order.fulfillmentStatus}
-                        </div>
-                      </div>
-                      <strong style={{ fontSize: 16 }}>
-                        {formatAed(order.totalAed)}
-                      </strong>
-                    </div>
-
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: "var(--text-muted)",
-                        marginTop: 8,
-                      }}
-                    >
-                      {order.items
-                        .map(
-                          (it) =>
-                            `${it.qty} ${it.unitLabel} ${it.skuName}${
-                              it.discountAed > 0
-                                ? ` (-${formatAed(it.discountAed)})`
-                                : ""
-                            }`
-                        )
-                        .join(" • ")}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        color: "var(--text-muted)",
-                        marginTop: 4,
-                      }}
-                    >
-                      Subtotal: {formatAed(order.subtotalAed)} • Discount: -
-                      {formatAed(order.discountAed)} • 5% VAT:{" "}
-                      {formatAed(order.vatAed)}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
         </div>
       </main>
+
+      {/* Slide-Over Order Cart Drawer */}
+      {cartOpen && (
+        <div
+          className="cart-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Order Cart"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setCartOpen(false);
+            }
+          }}
+        >
+          <div className="cart-drawer-panel">
+            <div className="cart-drawer-header">
+              <div>
+                <h2 className="card-title">Order Cart (AED + 5% UAE VAT)</h2>
+                <p className="card-subtitle">
+                  Calculated deterministically in integer fils and saved to
+                  PostgreSQL `orders` &amp; `order_items`.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost"
+                aria-label="Close Cart"
+                onClick={() => setCartOpen(false)}
+                style={{ padding: "4px 10px", fontSize: 16 }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="cart-drawer-body">
+              {cart.length === 0 ? (
+                <p className="card-subtitle">
+                  Cart is empty. Add a low-stock SKU or click{" "}
+                  <strong>Accept Upsell</strong>.
+                </p>
+              ) : (
+                <div className="form-stack">
+                  {cartSummary.lines.map((line) => (
+                    <div key={line.skuId} className="inv-row">
+                      <div>
+                        <strong>{line.skuName}</strong>
+                        <div
+                          style={{ fontSize: 12, color: "var(--text-muted)" }}
+                        >
+                          {line.qty} {line.unitLabel} ×{" "}
+                          {formatAed(line.unitPriceAed)}
+                          {line.discountPct > 0
+                            ? ` (-${line.discountPct}% / -${formatAed(
+                                line.discountAed
+                              )})`
+                            : ""}
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 10,
+                        }}
+                      >
+                        <strong>{formatAed(line.netLineAed)}</strong>
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          onClick={() => removeFromCart(line.skuId)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+
+                  <div className="preview-box">
+                    <div className="preview-line">
+                      <span>Gross Subtotal</span>
+                      <strong>{formatAed(cartSummary.grossSubtotalAed)}</strong>
+                    </div>
+                    <div className="preview-line">
+                      <span>Supplier Discounts</span>
+                      <strong>-{formatAed(cartSummary.discountAed)}</strong>
+                    </div>
+                    <div className="preview-line">
+                      <span>Net Taxable Subtotal</span>
+                      <strong>{formatAed(cartSummary.netSubtotalAed)}</strong>
+                    </div>
+                    <div className="preview-line">
+                      <span>UAE VAT (5%)</span>
+                      <strong>{formatAed(cartSummary.vatAed)}</strong>
+                    </div>
+                    <div className="preview-total">
+                      <span>Grand Total</span>
+                      <span>{formatAed(cartSummary.totalAed)}</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={placingOrder}
+                    onClick={handleConfirmCartOrder}
+                  >
+                    {placingOrder
+                      ? "Saving Order to Supabase..."
+                      : `Confirm Order (${formatAed(cartSummary.totalAed)})`}
+                  </button>
+                </div>
+              )}
+
+              {orderError && (
+                <div className="alert alert-error" style={{ marginTop: 10 }}>
+                  {orderError}
+                </div>
+              )}
+              {orderMessage && (
+                <div className="alert alert-success" style={{ marginTop: 10 }}>
+                  {orderMessage}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
