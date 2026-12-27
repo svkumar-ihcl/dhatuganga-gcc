@@ -172,6 +172,20 @@ export function StoreSimulatorClient({
   const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const audioCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
   const ttsAbortRef = useRef<AbortController | null>(null);
+  const liveWsRef = useRef<WebSocket | null>(null);
+  const liveReadyRef = useRef(false);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micContextRef = useRef<AudioContext | null>(null);
+  const micProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const nextPlayTimeRef = useRef(0);
+  const liveSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const liveAssistantBufRef = useRef("");
+  const liveAssistantMsgIdRef = useRef<string | null>(null);
+  const liveUserBufRef = useRef("");
+  const liveUserMsgIdRef = useRef<string | null>(null);
+  const inFlightRef = useRef(false);
+  const cartRef = useRef<CartLineState[]>(cart);
+  cartRef.current = cart;
   const finalTranscriptRef = useRef("");
   const pointerDownAtRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
@@ -185,7 +199,12 @@ export function StoreSimulatorClient({
       webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
     };
     setSpeechSupported(
-      Boolean(win.SpeechRecognition || win.webkitSpeechRecognition)
+      Boolean(
+        (typeof navigator !== "undefined" &&
+          navigator.mediaDevices?.getUserMedia) ||
+          win.SpeechRecognition ||
+          win.webkitSpeechRecognition
+      )
     );
 
     return () => {
@@ -194,6 +213,24 @@ export function StoreSimulatorClient({
       }
       recognitionRef.current?.abort();
       ttsAbortRef.current?.abort();
+      stopMicCapture();
+      if (liveWsRef.current) {
+        try {
+          liveWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        liveWsRef.current = null;
+        liveReadyRef.current = false;
+      }
+      for (const s of liveSourcesRef.current) {
+        try {
+          s.stop();
+        } catch {
+          // ignore
+        }
+      }
+      liveSourcesRef.current.clear();
       if (audioSourceRef.current) {
         try {
           audioSourceRef.current.stop();
@@ -241,6 +278,16 @@ export function StoreSimulatorClient({
       setOrderMessage(null);
       setOrderError(null);
       setVoiceError(null);
+      stopMicCapture();
+      if (liveWsRef.current) {
+        try {
+          liveWsRef.current.close();
+        } catch {
+          // ignore
+        }
+        liveWsRef.current = null;
+        liveReadyRef.current = false;
+      }
     } catch (err) {
       setOrderError(
         err instanceof Error ? err.message : "Could not load store."
@@ -450,7 +497,372 @@ export function StoreSimulatorClient({
     }
   }
 
+  function stopMicCapture() {
+    if (micProcessorRef.current) {
+      try {
+        micProcessorRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      micProcessorRef.current.onaudioprocess = null;
+      micProcessorRef.current = null;
+    }
+    if (micContextRef.current && micContextRef.current.state !== "closed") {
+      void micContextRef.current.close().catch(() => undefined);
+      micContextRef.current = null;
+    }
+    if (micStreamRef.current) {
+      for (const track of micStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      micStreamRef.current = null;
+    }
+  }
+
+  function clearLiveAudioQueue() {
+    for (const src of liveSourcesRef.current) {
+      try {
+        src.stop();
+      } catch {
+        // ignore
+      }
+    }
+    liveSourcesRef.current.clear();
+    nextPlayTimeRef.current = 0;
+  }
+
+  async function scheduleLivePcmChunk(base64Pcm: string, sampleRate = 24000) {
+    const ctx = await getOrUnlockAudioContext();
+    if (!ctx) return;
+
+    const binary = atob(base64Pcm);
+    const byteLen = binary.length;
+    const pcmBytes = new Uint8Array(byteLen);
+    for (let i = 0; i < byteLen; i++) {
+      pcmBytes[i] = binary.charCodeAt(i);
+    }
+
+    const int16 = new Int16Array(
+      pcmBytes.buffer,
+      pcmBytes.byteOffset,
+      Math.floor(pcmBytes.byteLength / 2)
+    );
+    if (int16.length === 0) return;
+
+    const float32 = new Float32Array(int16.length);
+    for (let i = 0; i < int16.length; i++) {
+      float32[i] = int16[i] / 32768;
+    }
+
+    const audioBuffer = ctx.createBuffer(1, float32.length, sampleRate);
+    audioBuffer.getChannelData(0).set(float32);
+
+    const source = ctx.createBufferSource();
+    source.buffer = audioBuffer;
+    source.connect(ctx.destination);
+
+    const startTime = Math.max(ctx.currentTime + 0.02, nextPlayTimeRef.current);
+    nextPlayTimeRef.current = startTime + audioBuffer.duration;
+    liveSourcesRef.current.add(source);
+    setIsSpeaking(true);
+
+    source.onended = () => {
+      liveSourcesRef.current.delete(source);
+      if (liveSourcesRef.current.size === 0) {
+        setIsSpeaking(false);
+      }
+    };
+
+    source.start(startTime);
+  }
+
+  async function ensureLiveSession(): Promise<WebSocket> {
+    if (
+      liveWsRef.current &&
+      liveWsRef.current.readyState === WebSocket.OPEN &&
+      liveReadyRef.current
+    ) {
+      return liveWsRef.current;
+    }
+
+    const tokenRes = await fetch("/api/voice-token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        storeId: data.selectedStore.id,
+        language: voiceLang,
+        overrideGstHour: simulatedGstHour,
+        voiceGender: voicePersona,
+        cart: cartRef.current.map((c) => ({
+          skuId: c.skuId,
+          qty: c.qty,
+          promotionId: c.promotionId,
+        })),
+      }),
+    });
+
+    const tokenData = (await tokenRes.json()) as {
+      useServerTts?: boolean;
+      provider?: string;
+      wsUrl?: string;
+      model?: string;
+      voiceName?: string;
+      systemInstruction?: string;
+      tools?: unknown[];
+      error?: string;
+    };
+
+    if (tokenRes.ok && tokenData.useServerTts) {
+      throw new Error(`Using server TTS (${tokenData.provider ?? "voicebox"})`);
+    }
+
+    if (!tokenRes.ok || !tokenData.wsUrl) {
+      const err = new Error(
+        tokenData.error ?? `Failed to mint live token (HTTP ${tokenRes.status}).`
+      ) as Error & { statusCode?: number };
+      err.statusCode = tokenRes.status;
+      throw err;
+    }
+
+    return new Promise<WebSocket>((resolve, reject) => {
+      const ws = new WebSocket(tokenData.wsUrl!);
+      liveWsRef.current = ws;
+      liveReadyRef.current = false;
+
+      const setupTimeout = setTimeout(() => {
+        if (!liveReadyRef.current) {
+          ws.close();
+          reject(new Error("Gemini Live WebSocket setup timed out."));
+        }
+      }, 4_500);
+
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            setup: {
+              model: tokenData.model,
+              generationConfig: {
+                responseModalities: ["AUDIO"],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: {
+                      voiceName: tokenData.voiceName ?? "Achird",
+                    },
+                  },
+                },
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              systemInstruction: {
+                parts: [{ text: tokenData.systemInstruction ?? "" }],
+              },
+              tools: tokenData.tools ?? [],
+            },
+          })
+        );
+      };
+
+      ws.onmessage = async (evt) => {
+        const rawText =
+          evt.data instanceof Blob ? await evt.data.text() : String(evt.data);
+        let msg: {
+          setupComplete?: Record<string, unknown>;
+          serverContent?: {
+            interrupted?: boolean;
+            turnComplete?: boolean;
+            inputTranscription?: { text?: string };
+            outputTranscription?: { text?: string };
+            modelTurn?: {
+              parts?: Array<{
+                text?: string;
+                inlineData?: { mimeType?: string; data?: string };
+              }>;
+            };
+          };
+          toolCall?: {
+            functionCalls?: Array<{
+              id?: string;
+              name?: string;
+              args?: Record<string, unknown>;
+            }>;
+          };
+        };
+
+        try {
+          msg = JSON.parse(rawText);
+        } catch {
+          return;
+        }
+
+        if (msg.setupComplete) {
+          clearTimeout(setupTimeout);
+          liveReadyRef.current = true;
+          resolve(ws);
+          return;
+        }
+
+        const sc = msg.serverContent;
+        if (sc) {
+          if (sc.interrupted) {
+            clearLiveAudioQueue();
+            setIsSpeaking(false);
+          }
+
+          const inText = sc.inputTranscription?.text;
+          if (inText) {
+            liveUserBufRef.current += inText;
+            const cleanUser = sanitizeForSpeech(liveUserBufRef.current);
+            if (!liveUserMsgIdRef.current) {
+              const id = `u-live-${Date.now()}`;
+              liveUserMsgIdRef.current = id;
+              setMessages((prev) => [
+                ...prev,
+                { id, role: "user", text: cleanUser },
+              ]);
+            } else {
+              const targetId = liveUserMsgIdRef.current;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === targetId ? { ...m, text: cleanUser } : m
+                )
+              );
+            }
+          }
+
+          const outText = sc.outputTranscription?.text;
+          if (outText) {
+            liveAssistantBufRef.current += outText;
+            const cleanOut = sanitizeForSpeech(liveAssistantBufRef.current);
+            if (!liveAssistantMsgIdRef.current) {
+              const id = `a-live-${Date.now()}`;
+              liveAssistantMsgIdRef.current = id;
+              setMessages((prev) => [
+                ...prev,
+                { id, role: "assistant", text: cleanOut },
+              ]);
+            } else {
+              const targetId = liveAssistantMsgIdRef.current;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === targetId ? { ...m, text: cleanOut } : m
+                )
+              );
+            }
+            setCallingAgent(false);
+          }
+
+          if (sc.modelTurn?.parts && voiceAudioReply) {
+            for (const part of sc.modelTurn.parts) {
+              if (part.inlineData?.data) {
+                const rateMatch = (part.inlineData.mimeType ?? "").match(
+                  /rate=(\d+)/
+                );
+                const rate = rateMatch ? Number(rateMatch[1]) : 24000;
+                void scheduleLivePcmChunk(part.inlineData.data, rate);
+              }
+            }
+          }
+
+          if (sc.turnComplete) {
+            liveAssistantBufRef.current = "";
+            liveAssistantMsgIdRef.current = null;
+            liveUserBufRef.current = "";
+            liveUserMsgIdRef.current = null;
+            inFlightRef.current = false;
+            setCallingAgent(false);
+          }
+        }
+
+        if (msg.toolCall?.functionCalls?.length) {
+          try {
+            const toolRes = await fetch("/api/voice-tool", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                storeId: data.selectedStore.id,
+                language: voiceLang,
+                cart: cartRef.current.map((c) => ({
+                  skuId: c.skuId,
+                  qty: c.qty,
+                  promotionId: c.promotionId,
+                })),
+                toolCalls: msg.toolCall.functionCalls,
+              }),
+            });
+
+            const toolPayload = (await toolRes.json()) as {
+              functionResponses?: unknown[];
+              updatedCart?: CartLineState[] | null;
+              createdOrder?: StoreOrderView | null;
+              createdWishlistItem?: StoreWishlistItem | null;
+              cartConfirmed?: boolean;
+            };
+
+            if (toolPayload.updatedCart && !toolPayload.createdOrder) {
+              setCart(toolPayload.updatedCart);
+            }
+            if (toolPayload.createdWishlistItem) {
+              setWishlistItems((prev) => [
+                toolPayload.createdWishlistItem!,
+                ...prev,
+              ]);
+            }
+            if (toolPayload.createdOrder) {
+              if (toolPayload.cartConfirmed) {
+                setCart([]);
+              }
+              setOrderMessage(
+                `Order #${toolPayload.createdOrder.storeOrderNumber} confirmed in Supabase via Gemini Live (${formatAed(
+                  toolPayload.createdOrder.totalAed
+                )} incl. 5% VAT).`
+              );
+              setData((prev) => ({
+                ...prev,
+                recentOrders: [toolPayload.createdOrder!, ...prev.recentOrders],
+              }));
+            }
+
+            if (
+              ws.readyState === WebSocket.OPEN &&
+              toolPayload.functionResponses
+            ) {
+              ws.send(
+                JSON.stringify({
+                  toolResponse: {
+                    functionResponses: toolPayload.functionResponses,
+                  },
+                })
+              );
+            }
+          } catch (toolErr) {
+            console.error("[voice-live] Tool execution error:", toolErr);
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        inFlightRef.current = false;
+        setCallingAgent(false);
+        if (!liveReadyRef.current) {
+          clearTimeout(setupTimeout);
+          reject(new Error("Gemini Live WebSocket connection failed."));
+        }
+      };
+
+      ws.onclose = () => {
+        liveReadyRef.current = false;
+        inFlightRef.current = false;
+        setCallingAgent(false);
+        if (liveWsRef.current === ws) {
+          liveWsRef.current = null;
+        }
+      };
+    });
+  }
+
   async function sendVoiceTurn(userText?: string) {
+    if (inFlightRef.current || callingAgent) return;
+    inFlightRef.current = true;
     setCallingAgent(true);
     setVoiceError(null);
 
@@ -471,8 +883,45 @@ export function StoreSimulatorClient({
     }
     void getOrUnlockAudioContext();
 
+    // Try direct Gemini Live WebSocket first for sub-second streaming Achird audio.
+    try {
+      const ws = await ensureLiveSession();
+      liveAssistantBufRef.current = "";
+      liveAssistantMsgIdRef.current = null;
+      const promptText =
+        userText ??
+        "Start the outbound replenishment call now with the warm bilingual Hindi and Arabic greeting mixed with English, check our low stock, and make 1 smart local suggestion.";
+
+      ws.send(
+        JSON.stringify({
+          clientContent: {
+            turns: [{ role: "user", parts: [{ text: promptText }] }],
+            turnComplete: true,
+          },
+        })
+      );
+      return;
+    } catch (liveErr) {
+      const statusCode =
+        typeof liveErr === "object" &&
+        liveErr !== null &&
+        "statusCode" in liveErr
+          ? (liveErr as { statusCode?: number }).statusCode
+          : undefined;
+      if (statusCode === 403 || statusCode === 401) {
+        const msg =
+          liveErr instanceof Error ? liveErr.message : "TDRA check failed.";
+        setVoiceError(msg);
+        setCallingAgent(false);
+        inFlightRef.current = false;
+        return;
+      }
+      // Fall back cleanly to SSE /api/voice-sim if WebSocket is unavailable.
+      console.warn("[voice-live] Falling back to /api/voice-sim SSE:", liveErr);
+    }
+
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20_000);
+    const timeoutId = setTimeout(() => controller.abort(), 35_000);
 
     try {
       const res = await fetch("/api/voice-sim", {
@@ -487,7 +936,7 @@ export function StoreSimulatorClient({
           voiceGender: voicePersona,
           includeAudio: voiceAudioReply,
           messages: nextMessages
-            .filter((m) => !m.isError)
+            .filter((m) => !m.isError && !m.text.startsWith("Error:"))
             .map((m) => ({ role: m.role, text: m.text })),
           cart: cart.map((c) => ({
             skuId: c.skuId,
@@ -625,18 +1074,26 @@ export function StoreSimulatorClient({
                 : undefined;
               await playAudioBytes(bytes.buffer, cacheKey);
             }
-          } else if (eventName === "audio_error") {
-            const errEvt = JSON.parse(rawJson) as { error?: string };
-            if (errEvt.error) {
-              setVoiceError(errEvt.error);
-            }
+          } else if (
+            eventName === "audio_fallback" ||
+            eventName === "audio_error"
+          ) {
+            const errEvt = JSON.parse(rawJson) as {
+              reason?: string;
+              error?: string;
+            };
+            console.warn(
+              "[voice-sim] Audio skipped gracefully:",
+              errEvt.reason ?? errEvt.error ?? "TTS unavailable"
+            );
+            setIsSpeaking(false);
           }
         }
       }
     } catch (err) {
       const errorMessage =
         err instanceof Error && err.name === "AbortError"
-          ? "Voice AI request timed out after 20 seconds. Please try again."
+          ? "Voice AI request timed out after 35 seconds. Please try again."
           : err instanceof Error
           ? err.message
           : "Voice simulator error.";
@@ -652,6 +1109,7 @@ export function StoreSimulatorClient({
       ]);
     } finally {
       clearTimeout(timeoutId);
+      inFlightRef.current = false;
       setCallingAgent(false);
     }
   }
@@ -678,6 +1136,7 @@ export function StoreSimulatorClient({
   function stopSpeaking() {
     ttsAbortRef.current?.abort();
     ttsAbortRef.current = null;
+    clearLiveAudioQueue();
 
     if (audioSourceRef.current) {
       try {
@@ -766,15 +1225,105 @@ export function StoreSimulatorClient({
       if (err instanceof Error && err.name === "AbortError") {
         return;
       }
-      setIsSpeaking(false);
-      setVoiceError(
-        err instanceof Error ? err.message : "Neural TTS playback failed."
+      console.warn(
+        "[tts] Replay audio skipped gracefully:",
+        err instanceof Error ? err.message : err
       );
+      setIsSpeaking(false);
     }
   }
 
-  function startListening() {
+  async function startListening() {
     if (callingAgent || isListening) return;
+
+    stopSpeaking();
+    setVoiceError(null);
+    setInterimTranscript("");
+
+    // Primary path: Stream raw 16kHz PCM directly to Gemini Live WebSocket.
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.mediaDevices?.getUserMedia
+    ) {
+      try {
+        await getOrUnlockAudioContext();
+        const ws = await ensureLiveSession();
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+          },
+        });
+
+        micStreamRef.current = stream;
+        const AudioCtxCtor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (!AudioCtxCtor) throw new Error("AudioContext unsupported");
+
+        const micCtx = new AudioCtxCtor();
+        micContextRef.current = micCtx;
+        const source = micCtx.createMediaStreamSource(stream);
+        const processor = micCtx.createScriptProcessor(2048, 1, 1);
+        micProcessorRef.current = processor;
+
+        const targetRate = 16000;
+        const ratio = micCtx.sampleRate / targetRate;
+
+        processor.onaudioprocess = (event) => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          const input = event.inputBuffer.getChannelData(0);
+          const outLen = Math.floor(input.length / ratio);
+          if (outLen <= 0) return;
+
+          const pcm16 = new Int16Array(outLen);
+          for (let i = 0; i < outLen; i++) {
+            const sample = input[Math.floor(i * ratio)];
+            const clamped = Math.max(-1, Math.min(1, sample));
+            pcm16[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+          }
+
+          const bytes = new Uint8Array(pcm16.buffer);
+          let binary = "";
+          for (let i = 0; i < bytes.length; i++) {
+            binary += String.fromCharCode(bytes[i]);
+          }
+
+          ws.send(
+            JSON.stringify({
+              realtimeInput: {
+                mediaChunks: [
+                  {
+                    mimeType: "audio/pcm;rate=16000",
+                    data: btoa(binary),
+                  },
+                ],
+              },
+            })
+          );
+        };
+
+        source.connect(processor);
+        processor.connect(micCtx.destination);
+        setIsListening(true);
+        return;
+      } catch (err) {
+        stopMicCapture();
+        const statusCode =
+          typeof err === "object" && err !== null && "statusCode" in err
+            ? (err as { statusCode?: number }).statusCode
+            : undefined;
+        if (statusCode === 403 || statusCode === 401) {
+          setVoiceError(
+            err instanceof Error ? err.message : "TDRA compliance check failed."
+          );
+          return;
+        }
+        // Fall through to Web Speech API if mic/WebSocket setup fails
+      }
+    }
 
     const win = window as unknown as {
       SpeechRecognition?: BrowserSpeechRecognitionCtor;
@@ -785,14 +1334,11 @@ export function StoreSimulatorClient({
 
     if (!SpeechRecCtor) {
       setVoiceError(
-        "Web Speech API (SpeechRecognition) is not supported in this browser. Try Chrome or Edge on desktop/Android."
+        "Microphone capture is not supported in this browser."
       );
       return;
     }
 
-    stopSpeaking();
-    setVoiceError(null);
-    setInterimTranscript("");
     finalTranscriptRef.current = "";
 
     const recognition = new SpeechRecCtor();
@@ -853,6 +1399,19 @@ export function StoreSimulatorClient({
   }
 
   function stopListening() {
+    if (micStreamRef.current) {
+      stopMicCapture();
+      setIsListening(false);
+      if (
+        liveWsRef.current &&
+        liveWsRef.current.readyState === WebSocket.OPEN
+      ) {
+        liveWsRef.current.send(
+          JSON.stringify({ realtimeInput: { audioStreamEnd: true } })
+        );
+      }
+      return;
+    }
     recognitionRef.current?.stop();
   }
 

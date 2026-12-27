@@ -30,6 +30,6 @@ export function loadEnv(): VoiceAgentEnv {
     ),
     geminiApiKey: isRealSecret(process.env.GEMINI_API_KEY, "your-gemini-api-key"),
     geminiLiveModel:
-      process.env.GEMINI_LIVE_MODEL?.trim() || "gemini-live-2.5-flash-native-audio",
+      process.env.GEMINI_LIVE_MODEL?.trim() || "models/gemini-2.5-flash-native-audio-latest",
   };
 }

@@ -1,8 +1,12 @@
 import { sanitizeForSpeech } from "./speechSanitizer";
 
 export type VoiceGender = "male" | "female";
+export type LockedGeminiMaleVoice = "Achird" | "Puck" | "Zubenelgenubi";
 
-const TTS_TIMEOUT_MS = 12_000;
+// Easy A/B test constant for the warm smiling male voice across all languages.
+export const LOCKED_MALE_VOICE_NAME: LockedGeminiMaleVoice = "Achird";
+
+const TTS_TIMEOUT_MS = 15_000;
 
 // Hardcoded locked voice IDs — never switched dynamically by detected language.
 const LOCKED_ELEVENLABS_VOICE_IDS: Record<VoiceGender, string> = {
@@ -11,15 +15,121 @@ const LOCKED_ELEVENLABS_VOICE_IDS: Record<VoiceGender, string> = {
     process.env.ELEVENLABS_FEMALE_VOICE_ID?.trim() || "EXAVITQu4vr4xnSDxMaL",
 };
 
-export type LockedGeminiMaleVoice = "Achird" | "Puck" | "Zubenelgenubi";
-
-// Easy A/B test constant for the warm smiling male voice across all languages.
-export const LOCKED_MALE_VOICE_NAME: LockedGeminiMaleVoice = "Achird";
-
 const LOCKED_GEMINI_VOICE_NAMES: Record<VoiceGender, string> = {
   male: LOCKED_MALE_VOICE_NAME,
   female: "Aoede",
 };
+
+let cachedVoiceboxProfileId: string | null = null;
+
+export function isVoiceboxConfigured(): boolean {
+  const url = process.env.VOICEBOX_URL?.trim();
+  return Boolean(url && !url.includes("your-voicebox-url"));
+}
+
+async function resolveVoiceboxProfileId(
+  baseUrl: string,
+  voiceGender: VoiceGender,
+  apiKey?: string
+): Promise<string> {
+  const explicitByGender =
+    voiceGender === "female"
+      ? process.env.VOICEBOX_FEMALE_PROFILE_ID?.trim()
+      : process.env.VOICEBOX_MALE_PROFILE_ID?.trim();
+  const explicitDefault = process.env.VOICEBOX_PROFILE_ID?.trim();
+
+  if (explicitByGender) return explicitByGender;
+  if (explicitDefault) return explicitDefault;
+  if (cachedVoiceboxProfileId) return cachedVoiceboxProfileId;
+
+  const headers: Record<string, string> = {};
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  const res = await fetch(`${baseUrl}/profiles`, { headers });
+  if (!res.ok) {
+    throw new Error(
+      `Voicebox /profiles returned HTTP ${res.status}. Set VOICEBOX_PROFILE_ID in .env.`
+    );
+  }
+
+  const profiles = (await res.json()) as
+    | Array<{ id?: string; profile_id?: string; name?: string }>
+    | { profiles?: Array<{ id?: string; profile_id?: string; name?: string }> };
+
+  const list = Array.isArray(profiles) ? profiles : profiles.profiles ?? [];
+  const firstId = list[0]?.id ?? list[0]?.profile_id;
+  if (!firstId) {
+    throw new Error(
+      "No Voicebox voice profiles found. Create a voice profile in Voicebox or set VOICEBOX_PROFILE_ID."
+    );
+  }
+
+  cachedVoiceboxProfileId = String(firstId);
+  return cachedVoiceboxProfileId;
+}
+
+async function synthesizeWithVoicebox(params: {
+  text: string;
+  voiceGender: VoiceGender;
+}): Promise<{ bytes: Buffer; contentType: string; provider: string }> {
+  const baseUrl = process.env.VOICEBOX_URL!.trim().replace(/\/+$/, "");
+  const apiKey = process.env.VOICEBOX_API_KEY?.trim();
+  const profileId = await resolveVoiceboxProfileId(
+    baseUrl,
+    params.voiceGender,
+    apiKey
+  );
+
+  const engine = process.env.VOICEBOX_ENGINE?.trim();
+  const instruct =
+    process.env.VOICEBOX_INSTRUCT?.trim() ||
+    "warm, friendly, smiling B2B sales rep";
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(`${baseUrl}/generate`, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        text: params.text,
+        profile_id: profileId,
+        ...(engine ? { engine } : {}),
+        instruct,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(
+        `Voicebox TTS failed (${res.status}): ${errText.slice(0, 200)}`
+      );
+    }
+
+    const arrayBuf = await res.arrayBuffer();
+    const contentType =
+      res.headers.get("content-type")?.split(";")[0]?.trim() || "audio/wav";
+
+    return {
+      bytes: Buffer.from(arrayBuf),
+      contentType,
+      provider: "voicebox",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Wraps raw 16-bit signed little-endian PCM bytes in a standard 44-byte RIFF/WAV header
@@ -125,7 +235,6 @@ async function synthesizeWithGeminiTts(params: {
               role: "user",
               parts: [
                 {
-                  // Keep the exact same speaker instruction without language switching hints
                   text: `Read aloud warmly and naturally in one consistent speaker voice: ${params.text}`,
                 },
               ],
@@ -145,6 +254,14 @@ async function synthesizeWithGeminiTts(params: {
       });
 
       if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        if (res.status === 429 || res.status === 503) {
+          console.warn(
+            `[tts] Gemini TTS (${model}) rate-limited/busy (HTTP ${res.status}): ${errBody.slice(0, 200)}`
+          );
+          lastError = `TTS_RATE_LIMIT_${res.status}`;
+          continue;
+        }
         lastError = `Gemini TTS (${model}) returned HTTP ${res.status}`;
         continue;
       }
@@ -203,6 +320,22 @@ export async function synthesizeNeuralSpeech(params: {
     throw new Error("Text for speech synthesis is empty.");
   }
 
+  // 1. Open-source Voicebox (self-hosted / local FastAPI) — primary when VOICEBOX_URL is set.
+  if (isVoiceboxConfigured()) {
+    try {
+      return await synthesizeWithVoicebox({
+        text: cleanText,
+        voiceGender: params.voiceGender,
+      });
+    } catch (err) {
+      console.warn("[tts] Voicebox error, checking fallback providers:", err);
+      if (process.env.TTS_PROVIDER?.trim().toLowerCase() === "voicebox") {
+        throw err;
+      }
+    }
+  }
+
+  // 2. ElevenLabs Flash v2.5 (if configured).
   const elevenLabsKey = process.env.ELEVENLABS_API_KEY?.trim();
   if (elevenLabsKey) {
     try {
@@ -216,9 +349,10 @@ export async function synthesizeNeuralSpeech(params: {
     }
   }
 
+  // 3. Gemini TTS fallback (only if neither Voicebox nor ElevenLabs is active).
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (!geminiKey || geminiKey.includes("your-gemini-api-key")) {
-    throw new Error("No neural TTS API key configured.");
+    throw new Error("No neural TTS provider configured (set VOICEBOX_URL or ELEVENLABS_API_KEY).");
   }
 
   return synthesizeWithGeminiTts({
