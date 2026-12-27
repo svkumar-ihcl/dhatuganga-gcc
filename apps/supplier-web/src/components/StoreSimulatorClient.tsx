@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionUser } from "@/lib/auth";
 import { PROMO_TYPES } from "@/lib/catalog";
 import { PortalNav } from "./PortalNav";
-import { MyWishlistCard } from "./MyWishlistCard";
 import type { StoreWishlistItem } from "@/lib/wishlistService";
 import {
   calculateCartTotals,
@@ -119,7 +118,6 @@ export function StoreSimulatorClient({
   initialData,
   sessionUser,
   initialWishlist = [],
-  wishlistTableReady = true,
 }: {
   initialData: StoreDashboardData;
   sessionUser: SessionUser | null;
@@ -127,8 +125,11 @@ export function StoreSimulatorClient({
   wishlistTableReady?: boolean;
 }) {
   const [data, setData] = useState<StoreDashboardData>(initialData);
-  const [wishlistItems, setWishlistItems] =
+  const [, setWishlistItems] =
     useState<StoreWishlistItem[]>(initialWishlist);
+  const [activeTab, setActiveTab] = useState<"voice" | "inventory" | "promos">(
+    "voice"
+  );
   const [loadingStore, setLoadingStore] = useState(false);
 
   // Cart state
@@ -887,307 +888,50 @@ export function StoreSimulatorClient({
         </div>
       </section>
 
-      <main className="store-grid-layout">
-        {/* Main Column (order-2 on mobile, order-1 col-span-7 on desktop) */}
-        <div className="store-main-col">
-          {/* 1. Store Inventory & Low-Stock Alerts */}
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">
-                  Store Inventory &amp; Daily Demand
-                </h2>
-                <p className="card-subtitle">
-                  SKUs with under 4 days remaining trigger replenishment alerts.
-                </p>
-              </div>
-              <span className="pill">
-                {data.inventory.length} SKUs • Scroll
-              </span>
-            </div>
+      {/* Menu-Driven Tab Navigation (Default: Voice AI) */}
+      <nav className="store-tab-bar" aria-label="Store Workspace Tabs">
+        <button
+          type="button"
+          className={`store-tab-pill ${
+            activeTab === "voice" ? "store-tab-pill-active" : ""
+          }`}
+          onClick={() => setActiveTab("voice")}
+        >
+          <span>Voice AI</span>
+        </button>
 
-            <div className="store-scroll-list">
-              <div className="sku-list">
-                {data.inventory.map((item) => {
-                  const isCritical =
-                    !item.isNewLaunch && item.isLowStock && item.daysRemaining < 2;
-                  const cardVariant = item.isNewLaunch
-                    ? ""
-                    : isCritical
-                      ? "sku-card-urgent"
-                      : item.isLowStock
-                        ? "sku-card-low"
-                        : "";
+        <button
+          type="button"
+          className={`store-tab-pill ${
+            activeTab === "inventory" ? "store-tab-pill-active" : ""
+          }`}
+          onClick={() => setActiveTab("inventory")}
+        >
+          <span>Inventory</span>
+          <span className="store-tab-badge">{lowStockItems.length}</span>
+        </button>
 
-                  return (
-                    <div key={item.id} className={`sku-card ${cardVariant}`}>
-                      <div className="sku-card-top">
-                        <span className="sku-card-title">{item.nameEn}</span>
-                        {item.isNewLaunch ? (
-                          <span className="badge-cross-sell">New Launch</span>
-                        ) : isCritical ? (
-                          <span className="badge-urgent">
-                            Critical • {item.daysRemaining}d left
-                          </span>
-                        ) : item.isLowStock ? (
-                          <span className="badge-low">
-                            Low Stock • {item.daysRemaining}d left
-                          </span>
-                        ) : (
-                          <span className="badge-ok">
-                            {item.daysRemaining}d cover
-                          </span>
-                        )}
-                      </div>
+        <button
+          type="button"
+          className={`store-tab-pill ${
+            activeTab === "promos" ? "store-tab-pill-active" : ""
+          }`}
+          onClick={() => setActiveTab("promos")}
+        >
+          <span>Upsells &amp; Promos</span>
+          <span className="store-tab-badge">{data.promotions.length}</span>
+        </button>
+      </nav>
 
-                      <div className="sku-card-bottom">
-                        <div className="sku-card-meta">
-                          <span>
-                            Stock:{" "}
-                            <strong>
-                              {item.currentStockQty} {item.unitLabel}
-                            </strong>
-                          </span>
-                          <span>
-                            Demand: {item.avgDailySalesQty}/{item.unitLabel}/day
-                          </span>
-                          <span>
-                            Unit:{" "}
-                            <strong>
-                              {formatAed(item.unitPriceAed)}/{item.unitLabel}
-                            </strong>
-                          </span>
-                        </div>
-
-                        {item.recommendedOrderQty > 0 && (
-                          <button
-                            type="button"
-                            className="btn-ghost sku-order-btn"
-                            onClick={() =>
-                              addInventoryItemToCart(
-                                item,
-                                item.recommendedOrderQty
-                              )
-                            }
-                          >
-                            + Order {item.recommendedOrderQty} {item.unitLabel}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-
-          {/* 2. Active Supplier Volume-Tier & Cross-Sell Promos */}
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">
-                  Active Supplier Upsells &amp; Cross-Sells
-                </h2>
-                <p className="card-subtitle">
-                  Detected directly from Supabase `supplier_promotions`. Click
-                  Accept Upsell to update your cart with deterministic AED + 5%
-                  VAT pricing.
-                </p>
-              </div>
-              <span className="pill">
-                {data.promotions.length} Promos • Scroll
-              </span>
-            </div>
-
-            <div className="store-scroll-list">
-              <div className="offer-list">
-              {data.promotions.map((promo) => {
-                const isCrossSell =
-                  promo.promoType === PROMO_TYPES.NEW_BRAND_BONUS;
-                const impact =
-                  !isCrossSell && promo.targetPromoQty > promo.triggerMinQty
-                    ? calculateTierPromotionImpact({
-                        unitPriceAed: promo.unitPriceAed,
-                        triggerQty: promo.triggerMinQty,
-                        promoQty: promo.targetPromoQty,
-                        discountPct: promo.discountPct,
-                      })
-                    : null;
-
-                const inCartWithPromo = cart.some(
-                  (c) => c.promotionId === promo.id
-                );
-
-                return (
-                  <article key={promo.id} className="offer-card">
-                    <div className="offer-top">
-                      <div>
-                        <span
-                          className={
-                            isCrossSell ? "badge-cross-sell" : "badge-ok"
-                          }
-                        >
-                          {isCrossSell
-                            ? "NEW BRAND CROSS-SELL"
-                            : "VOLUME TIER UPSELL"}
-                        </span>
-                        <h3 className="offer-title" style={{ marginTop: 6 }}>
-                          {promo.skuName}
-                        </h3>
-                        <div className="offer-supplier">
-                          {promo.supplierName} — {promo.pitchHintEn}
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        className="btn-inline"
-                        onClick={() => acceptPromotionUpsell(promo)}
-                      >
-                        {inCartWithPromo ? "Accepted ✓" : "Accept Upsell"}
-                      </button>
-                    </div>
-
-                    <div className="offer-metrics">
-                      <div className="metric-item">
-                        <span>Target Qty</span>
-                        <strong>
-                          {promo.targetPromoQty} {promo.unitLabel}
-                        </strong>
-                      </div>
-                      <div className="metric-item">
-                        <span>Discount</span>
-                        <strong>{promo.discountPct}% off</strong>
-                      </div>
-                      <div className="metric-item">
-                        <span>Unit Price</span>
-                        <strong>{formatAed(promo.unitPriceAed)}</strong>
-                      </div>
-                      <div className="metric-item">
-                        <span>Promo Total (incl. 5% VAT)</span>
-                        <strong>
-                          {impact
-                            ? formatAed(impact.promoTierOrder.totalAed)
-                            : formatAed(
-                                calculateCartTotals([
-                                  {
-                                    skuId: promo.skuId,
-                                    skuName: promo.skuName,
-                                    unitLabel: promo.unitLabel,
-                                    qty: promo.targetPromoQty,
-                                    unitPriceAed: promo.unitPriceAed,
-                                    discountPct: promo.discountPct,
-                                    promotionId: promo.id,
-                                  },
-                                ]).totalAed
-                              )}
-                        </strong>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-              </div>
-            </div>
-          </section>
-
-          {/* My Wishlist (Back-in-Stock & Demand Capture) */}
-          <MyWishlistCard
-            storeId={data.selectedStore.id}
-            items={wishlistItems}
-            tableReady={wishlistTableReady}
-            onItemsChange={setWishlistItems}
-          />
-
-          {/* Confirmed Orders Persisted in Supabase */}
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">
-                  Recent Confirmed Orders ({data.recentOrders.length})
-                </h2>
-                <p className="card-subtitle">
-                  Live rows from Supabase `orders` &amp; `order_items`.
-                </p>
-              </div>
-            </div>
-
-            {data.recentOrders.length === 0 ? (
-              <p className="card-subtitle">
-                No orders yet for {data.selectedStore.name}. Confirm from the
-                cart or via the Voice AI simulator.
-              </p>
-            ) : (
-              <div className="form-stack">
-                {data.recentOrders.map((order) => (
-                  <div key={order.id} className="offer-card">
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <div>
-                        <span className="status-badge status-active">
-                          {order.sourceChannel} • {order.status}
-                        </span>
-                        <div
-                          style={{
-                            fontSize: 13,
-                            fontWeight: 700,
-                            color: "var(--text)",
-                            marginTop: 4,
-                          }}
-                        >
-                          Order #{order.storeOrderNumber} •{" "}
-                          {order.fulfillmentStatus}
-                        </div>
-                      </div>
-                      <strong style={{ fontSize: 16 }}>
-                        {formatAed(order.totalAed)}
-                      </strong>
-                    </div>
-
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: "var(--text-muted)",
-                        marginTop: 8,
-                      }}
-                    >
-                      {order.items
-                        .map(
-                          (it) =>
-                            `${it.qty} ${it.unitLabel} ${it.skuName}${
-                              it.discountAed > 0
-                                ? ` (-${formatAed(it.discountAed)})`
-                                : ""
-                            }`
-                        )
-                        .join(" • ")}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 11,
-                        color: "var(--text-muted)",
-                        marginTop: 4,
-                      }}
-                    >
-                      Subtotal: {formatAed(order.subtotalAed)} • Discount: -
-                      {formatAed(order.discountAed)} • 5% VAT:{" "}
-                      {formatAed(order.vatAed)}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
-
-        {/* Right Column (order-1 on mobile, order-2 col-span-5 sticky on desktop): Intact Test Live Gemini AI Agent */}
-        <div className="store-voice-col">
+      <main>
+        {/* Tab 1 (Default): Intact Test Live Gemini AI Agent */}
+        <div
+          className={
+            activeTab === "voice"
+              ? "store-voice-centered"
+              : "store-tab-panel-hidden"
+          }
+        >
           <section className="card">
             <div className="card-header">
               <div>
@@ -1506,6 +1250,223 @@ export function StoreSimulatorClient({
                   Send
                 </button>
               </form>
+            </div>
+          </section>
+        </div>
+
+        {/* Tab 2: Store Inventory & Daily Demand */}
+        <div
+          className={
+            activeTab === "inventory"
+              ? "store-tab-wide"
+              : "store-tab-panel-hidden"
+          }
+        >
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">
+                  Store Inventory &amp; Daily Demand
+                </h2>
+                <p className="card-subtitle">
+                  SKUs with under 4 days remaining trigger replenishment alerts.
+                </p>
+              </div>
+              <span className="pill">
+                {data.inventory.length} SKUs • Scroll
+              </span>
+            </div>
+
+            <div className="store-tab-scroll-list">
+              <div className="sku-list">
+                {data.inventory.map((item) => {
+                  const isCritical =
+                    !item.isNewLaunch && item.isLowStock && item.daysRemaining < 2;
+                  const cardVariant = item.isNewLaunch
+                    ? ""
+                    : isCritical
+                      ? "sku-card-urgent"
+                      : item.isLowStock
+                        ? "sku-card-low"
+                        : "";
+
+                  return (
+                    <div key={item.id} className={`sku-card ${cardVariant}`}>
+                      <div className="sku-card-top">
+                        <span className="sku-card-title">{item.nameEn}</span>
+                        {item.isNewLaunch ? (
+                          <span className="badge-cross-sell">New Launch</span>
+                        ) : isCritical ? (
+                          <span className="badge-urgent">
+                            Critical • {item.daysRemaining}d left
+                          </span>
+                        ) : item.isLowStock ? (
+                          <span className="badge-low">
+                            Low Stock • {item.daysRemaining}d left
+                          </span>
+                        ) : (
+                          <span className="badge-ok">
+                            {item.daysRemaining}d cover
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="sku-card-bottom">
+                        <div className="sku-card-meta">
+                          <span>
+                            Stock:{" "}
+                            <strong>
+                              {item.currentStockQty} {item.unitLabel}
+                            </strong>
+                          </span>
+                          <span>
+                            Demand: {item.avgDailySalesQty}/{item.unitLabel}/day
+                          </span>
+                          <span>
+                            Unit:{" "}
+                            <strong>
+                              {formatAed(item.unitPriceAed)}/{item.unitLabel}
+                            </strong>
+                          </span>
+                        </div>
+
+                        {item.recommendedOrderQty > 0 && (
+                          <button
+                            type="button"
+                            className="btn-ghost sku-order-btn"
+                            onClick={() =>
+                              addInventoryItemToCart(
+                                item,
+                                item.recommendedOrderQty
+                              )
+                            }
+                          >
+                            + Order {item.recommendedOrderQty} {item.unitLabel}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* Tab 3: Active Supplier Upsells & Cross-Sells */}
+        <div
+          className={
+            activeTab === "promos"
+              ? "store-tab-wide"
+              : "store-tab-panel-hidden"
+          }
+        >
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">
+                  Active Supplier Upsells &amp; Cross-Sells
+                </h2>
+                <p className="card-subtitle">
+                  Detected directly from Supabase `supplier_promotions`. Click
+                  Accept Upsell to update your cart with deterministic AED + 5%
+                  VAT pricing.
+                </p>
+              </div>
+              <span className="pill">
+                {data.promotions.length} Promos • Scroll
+              </span>
+            </div>
+
+            <div className="store-tab-scroll-list">
+              <div className="offer-list">
+                {data.promotions.map((promo) => {
+                  const isCrossSell =
+                    promo.promoType === PROMO_TYPES.NEW_BRAND_BONUS;
+                  const impact =
+                    !isCrossSell && promo.targetPromoQty > promo.triggerMinQty
+                      ? calculateTierPromotionImpact({
+                          unitPriceAed: promo.unitPriceAed,
+                          triggerQty: promo.triggerMinQty,
+                          promoQty: promo.targetPromoQty,
+                          discountPct: promo.discountPct,
+                        })
+                      : null;
+
+                  const inCartWithPromo = cart.some(
+                    (c) => c.promotionId === promo.id
+                  );
+
+                  return (
+                    <article key={promo.id} className="offer-card">
+                      <div className="offer-top">
+                        <div>
+                          <span
+                            className={
+                              isCrossSell ? "badge-cross-sell" : "badge-ok"
+                            }
+                          >
+                            {isCrossSell
+                              ? "NEW BRAND CROSS-SELL"
+                              : "VOLUME TIER UPSELL"}
+                          </span>
+                          <h3 className="offer-title" style={{ marginTop: 6 }}>
+                            {promo.skuName}
+                          </h3>
+                          <div className="offer-supplier">
+                            {promo.supplierName} — {promo.pitchHintEn}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="btn-inline"
+                          onClick={() => acceptPromotionUpsell(promo)}
+                        >
+                          {inCartWithPromo ? "Accepted ✓" : "Accept Upsell"}
+                        </button>
+                      </div>
+
+                      <div className="offer-metrics">
+                        <div className="metric-item">
+                          <span>Target Qty</span>
+                          <strong>
+                            {promo.targetPromoQty} {promo.unitLabel}
+                          </strong>
+                        </div>
+                        <div className="metric-item">
+                          <span>Discount</span>
+                          <strong>{promo.discountPct}% off</strong>
+                        </div>
+                        <div className="metric-item">
+                          <span>Unit Price</span>
+                          <strong>{formatAed(promo.unitPriceAed)}</strong>
+                        </div>
+                        <div className="metric-item">
+                          <span>Promo Total (incl. 5% VAT)</span>
+                          <strong>
+                            {impact
+                              ? formatAed(impact.promoTierOrder.totalAed)
+                              : formatAed(
+                                  calculateCartTotals([
+                                    {
+                                      skuId: promo.skuId,
+                                      skuName: promo.skuName,
+                                      unitLabel: promo.unitLabel,
+                                      qty: promo.targetPromoQty,
+                                      unitPriceAed: promo.unitPriceAed,
+                                      discountPct: promo.discountPct,
+                                      promotionId: promo.id,
+                                    },
+                                  ]).totalAed
+                                )}
+                          </strong>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             </div>
           </section>
         </div>
