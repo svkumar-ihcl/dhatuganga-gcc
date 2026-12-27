@@ -17,6 +17,7 @@ import {
 } from "@/lib/storeService";
 import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
 import { sanitizeForSpeech } from "@/lib/speechSanitizer";
+import { synthesizeNeuralSpeech, type VoiceGender } from "@/lib/ttsEngine";
 import { evaluateTdraCompliance } from "@/lib/tdra";
 import {
   type NotifyChannel,
@@ -326,9 +327,9 @@ function buildSystemInstruction(
     ).map((item) => {
       const inv = storeData.inventory.find((i) => i.skuId === item.skuId);
       const storeNote = inv
-        ? `store stock: ${inv.currentStockQty} ${item.unitLabel}, ${inv.daysRemaining}d cover${inv.isLowStock ? ", LOW STOCK" : ""}`
-        : `available from wholesaler`;
-      return `- ${item.brand} ${item.nameEn} [code: ${item.skuCode}, skuId: ${item.skuId}] — ${formatAed(item.unitPriceAed)}/${item.unitLabel} | warehouse_stock_qty: ${item.warehouseStockQty} ${item.unitLabel} (${storeNote})`;
+        ? `store:${inv.currentStockQty}${inv.isLowStock ? " LOW" : ""}`
+        : `in-stock`;
+      return `${item.brand} ${item.nameEn} [${item.skuCode}|${item.skuId}] ${formatAed(item.unitPriceAed)}/${item.unitLabel} wh:${item.warehouseStockQty} (${storeNote})`;
     }),
   ].join("\n");
 
@@ -340,7 +341,7 @@ function buildSystemInstruction(
     `You are the Dhatuganga GCC Baqala Voice AI Replenishment Agent calling "${selectedStore.name}" (${selectedStore.area}, ${selectedStore.emirate}).`,
     `Store ID: ${selectedStore.id}. Owner: ${selectedStore.ownerName}.`,
     greetingInstruction,
-    `PROSODY & BREVITY: Keep every spoken reply crisp, maximum 2 short sentences per turn, using natural comma pauses instead of long run-on sentences so it sounds like a real Dubai Deira baqala order desk rep.`,
+    `PROSODY & BREVITY: Respond in 1 to 2 short, natural spoken sentences per turn with comma pauses. Plain spoken text only — zero markdown, bullet points, or symbols like * or #.`,
     ``,
     catalogContext,
     ``,
@@ -884,8 +885,8 @@ async function callGeminiGenerateContent(params: {
 }) {
   const modelsToTry = [
     process.env.GEMINI_SIM_MODEL?.trim(),
-    "gemini-3.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
   ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
 
   let lastStatus = 500;
@@ -916,6 +917,7 @@ async function callGeminiGenerateContent(params: {
             },
             generationConfig: {
               temperature: 0.3,
+              maxOutputTokens: 160,
               ...(model.includes("lite")
                 ? {}
                 : { thinkingConfig: { thinkingBudget: 0 } }),
@@ -981,6 +983,9 @@ export async function POST(request: Request) {
       messages?: ChatTurnInput[];
       overrideGstHour?: number | null;
       cart?: CreateOrderItemRequest[];
+      stream?: boolean;
+      voiceGender?: string;
+      includeAudio?: boolean;
     };
 
     const storeId = String(body.storeId ?? "").trim();
@@ -1180,7 +1185,7 @@ export async function POST(request: Request) {
         }))
       : null;
 
-    return NextResponse.json({
+    const responsePayload = {
       reply: sanitizedReply,
       language: activeLanguage,
       tdraStatus,
@@ -1189,7 +1194,63 @@ export async function POST(request: Request) {
       createdWishlistItem,
       cartConfirmed,
       updatedCart,
-    });
+    };
+
+    if (body.stream) {
+      const voiceGender: VoiceGender =
+        body.voiceGender === "female" ? "female" : "male";
+      const encoder = new TextEncoder();
+
+      const sseStream = new ReadableStream<Uint8Array>({
+        async start(streamController) {
+          const sendEvent = (event: string, data: unknown) => {
+            streamController.enqueue(
+              encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+            );
+          };
+
+          try {
+            sendEvent("meta", responsePayload);
+
+            if (body.includeAudio !== false && sanitizedReply) {
+              try {
+                const audio = await synthesizeNeuralSpeech({
+                  text: sanitizedReply,
+                  voiceGender,
+                });
+                sendEvent("audio", {
+                  audioBase64: audio.bytes.toString("base64"),
+                  contentType: audio.contentType,
+                  provider: audio.provider,
+                });
+              } catch (ttsErr) {
+                sendEvent("audio_error", {
+                  error:
+                    ttsErr instanceof Error
+                      ? ttsErr.message
+                      : "Neural audio synthesis failed.",
+                });
+              }
+            }
+
+            sendEvent("done", {});
+          } finally {
+            streamController.close();
+          }
+        },
+      });
+
+      return new NextResponse(sseStream, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        },
+      });
+    }
+
+    return NextResponse.json(responsePayload);
   } catch (err) {
     const statusCode =
       typeof err === "object" &&

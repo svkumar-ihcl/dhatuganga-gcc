@@ -168,8 +168,9 @@ export function StoreSimulatorClient({
   const [interimTranscript, setInterimTranscript] = useState("");
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioUrlRef = useRef<string | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
   const ttsAbortRef = useRef<AbortController | null>(null);
   const finalTranscriptRef = useRef("");
   const pointerDownAtRef = useRef<number | null>(null);
@@ -193,16 +194,17 @@ export function StoreSimulatorClient({
       }
       recognitionRef.current?.abort();
       ttsAbortRef.current?.abort();
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
+      if (audioSourceRef.current) {
+        try {
+          audioSourceRef.current.stop();
+        } catch {
+          // ignore already stopped source
+        }
+        audioSourceRef.current = null;
       }
-      if (audioUrlRef.current) {
-        URL.revokeObjectURL(audioUrlRef.current);
-        audioUrlRef.current = null;
-      }
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
+      if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
+        void audioCtxRef.current.close().catch(() => undefined);
+        audioCtxRef.current = null;
       }
     };
   }, []);
@@ -467,6 +469,7 @@ export function StoreSimulatorClient({
       setMessages(nextMessages);
       setChatInput("");
     }
+    void getOrUnlockAudioContext();
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 20_000);
@@ -480,6 +483,9 @@ export function StoreSimulatorClient({
           storeId: data.selectedStore.id,
           language: voiceLang,
           overrideGstHour: simulatedGstHour,
+          stream: true,
+          voiceGender: voicePersona,
+          includeAudio: voiceAudioReply,
           messages: nextMessages
             .filter((m) => !m.isError)
             .map((m) => ({ role: m.role, text: m.text })),
@@ -491,8 +497,7 @@ export function StoreSimulatorClient({
         }),
       });
 
-      const rawText = await res.text();
-      let payload: {
+      type VoiceSimMetaPayload = {
         reply?: string;
         language?: SupportedVoiceLanguage;
         toolTrace?: VoiceChatMessage["toolTrace"];
@@ -501,61 +506,132 @@ export function StoreSimulatorClient({
         cartConfirmed?: boolean;
         updatedCart?: CartLineState[] | null;
         error?: string;
-      } = {};
-      try {
-        payload = rawText ? (JSON.parse(rawText) as typeof payload) : {};
-      } catch {
-        payload = {
-          error: `Unexpected server response (${res.status}): ${rawText.slice(
-            0,
-            180
-          )}`,
-        };
-      }
+      };
 
-      if (!res.ok || !payload.reply) {
-        throw new Error(
-          payload.error ?? `Voice AI request failed (HTTP ${res.status}).`
-        );
-      }
-
-      const cleanReply = sanitizeForSpeech(payload.reply);
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          text: cleanReply,
-          toolTrace: payload.toolTrace,
-        },
-      ]);
-
-      if (payload.updatedCart && !payload.createdOrder) {
-        setCart(payload.updatedCart);
-      }
-
-      if (payload.createdWishlistItem) {
-        setWishlistItems((prev) => [payload.createdWishlistItem!, ...prev]);
-      }
-
-      if (payload.createdOrder) {
-        if (payload.cartConfirmed) {
-          setCart([]);
+      const applyMetaPayload = (payload: VoiceSimMetaPayload): string | null => {
+        if (!payload.reply) {
+          throw new Error(
+            payload.error ?? `Voice AI request failed (HTTP ${res.status}).`
+          );
         }
-        setOrderMessage(
-          `Order #${payload.createdOrder.storeOrderNumber} confirmed in Supabase via Voice AI (${formatAed(
-            payload.createdOrder.totalAed
-          )} incl. 5% VAT).`
-        );
-        setData((prev) => ({
+
+        const cleanReply = sanitizeForSpeech(payload.reply);
+
+        setMessages((prev) => [
           ...prev,
-          recentOrders: [payload.createdOrder!, ...prev.recentOrders],
-        }));
+          {
+            id: `a-${Date.now()}`,
+            role: "assistant",
+            text: cleanReply,
+            toolTrace: payload.toolTrace,
+          },
+        ]);
+
+        if (payload.updatedCart && !payload.createdOrder) {
+          setCart(payload.updatedCart);
+        }
+
+        if (payload.createdWishlistItem) {
+          setWishlistItems((prev) => [payload.createdWishlistItem!, ...prev]);
+        }
+
+        if (payload.createdOrder) {
+          if (payload.cartConfirmed) {
+            setCart([]);
+          }
+          setOrderMessage(
+            `Order #${payload.createdOrder.storeOrderNumber} confirmed in Supabase via Voice AI (${formatAed(
+              payload.createdOrder.totalAed
+            )} incl. 5% VAT).`
+          );
+          setData((prev) => ({
+            ...prev,
+            recentOrders: [payload.createdOrder!, ...prev.recentOrders],
+          }));
+        }
+
+        setCallingAgent(false);
+        return cleanReply;
+      };
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (!res.ok || !contentType.includes("text/event-stream") || !res.body) {
+        const rawText = await res.text();
+        let payload: VoiceSimMetaPayload = {};
+        try {
+          payload = rawText ? (JSON.parse(rawText) as VoiceSimMetaPayload) : {};
+        } catch {
+          payload = {
+            error: `Unexpected server response (${res.status}): ${rawText.slice(
+              0,
+              180
+            )}`,
+          };
+        }
+        if (!res.ok || !payload.reply) {
+          throw new Error(
+            payload.error ?? `Voice AI request failed (HTTP ${res.status}).`
+          );
+        }
+        const cleanReply = applyMetaPayload(payload);
+        if (voiceAudioReply && cleanReply) {
+          void playNeuralVoice(cleanReply, payload.language ?? voiceLang);
+        }
+        return;
       }
 
-      if (voiceAudioReply) {
-        void playNeuralVoice(cleanReply, payload.language ?? voiceLang);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let latestReplyText: string | null = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundaryIdx = buffer.indexOf("\n\n");
+        while (boundaryIdx !== -1) {
+          const rawEvent = buffer.slice(0, boundaryIdx);
+          buffer = buffer.slice(boundaryIdx + 2);
+          boundaryIdx = buffer.indexOf("\n\n");
+
+          let eventName = "message";
+          const dataLines: string[] = [];
+          for (const line of rawEvent.split("\n")) {
+            if (line.startsWith("event:")) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+
+          const rawJson = dataLines.join("\n");
+          if (!rawJson) continue;
+
+          if (eventName === "meta") {
+            const meta = JSON.parse(rawJson) as VoiceSimMetaPayload;
+            latestReplyText = applyMetaPayload(meta);
+          } else if (eventName === "audio" && voiceAudioReply) {
+            const audioEvt = JSON.parse(rawJson) as { audioBase64?: string };
+            if (audioEvt.audioBase64) {
+              const binary = atob(audioEvt.audioBase64);
+              const bytes = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+              }
+              const cacheKey = latestReplyText
+                ? `${voicePersona}:${latestReplyText}`
+                : undefined;
+              await playAudioBytes(bytes.buffer, cacheKey);
+            }
+          } else if (eventName === "audio_error") {
+            const errEvt = JSON.parse(rawJson) as { error?: string };
+            if (errEvt.error) {
+              setVoiceError(errEvt.error);
+            }
+          }
+        }
       }
     } catch (err) {
       const errorMessage =
@@ -582,66 +658,90 @@ export function StoreSimulatorClient({
 
   sendVoiceTurnRef.current = sendVoiceTurn;
 
+  async function getOrUnlockAudioContext(): Promise<AudioContext | null> {
+    if (typeof window === "undefined") return null;
+    const AudioCtxCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtxCtor) return null;
+
+    if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
+      audioCtxRef.current = new AudioCtxCtor();
+    }
+    if (audioCtxRef.current.state === "suspended") {
+      await audioCtxRef.current.resume().catch(() => undefined);
+    }
+    return audioCtxRef.current;
+  }
+
   function stopSpeaking() {
     ttsAbortRef.current?.abort();
     ttsAbortRef.current = null;
 
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-      audioRef.current = null;
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = null;
-    }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
+    if (audioSourceRef.current) {
+      try {
+        audioSourceRef.current.stop();
+      } catch {
+        // ignore already stopped source
+      }
+      audioSourceRef.current.onended = null;
+      audioSourceRef.current = null;
     }
     setIsSpeaking(false);
   }
 
-  function speakWithBrowserFallback(cleanText: string, speechLocale: string) {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+  async function playAudioBytes(arrayBuffer: ArrayBuffer, cacheKey?: string) {
+    if (cacheKey) {
+      audioCacheRef.current.set(cacheKey, arrayBuffer.slice(0));
+    }
+
+    const ctx = await getOrUnlockAudioContext();
+    if (!ctx) {
       setIsSpeaking(false);
       return;
     }
-    const synth = window.speechSynthesis;
-    synth.cancel();
 
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.lang = speechLocale;
-    utterance.rate = 1.0;
+    stopSpeaking();
+    setIsSpeaking(true);
 
-    const voices = synth.getVoices();
-    const langPrefix = speechLocale.split("-")[0].toLowerCase();
-    const matchedVoice =
-      voices.find(
-        (v) => v.lang.toLowerCase() === speechLocale.toLowerCase()
-      ) ?? voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
-    if (matchedVoice) {
-      utterance.voice = matchedVoice;
+    try {
+      const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      const source = ctx.createBufferSource();
+      source.buffer = decoded;
+      source.connect(ctx.destination);
+      source.onended = () => {
+        if (audioSourceRef.current === source) {
+          audioSourceRef.current = null;
+        }
+        setIsSpeaking(false);
+      };
+      audioSourceRef.current = source;
+      source.start(0);
+    } catch (err) {
+      setIsSpeaking(false);
+      setVoiceError(
+        err instanceof Error ? err.message : "Audio playback failed."
+      );
     }
-
-    utterance.onstart = () => setIsSpeaking(true);
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-
-    synth.speak(utterance);
   }
 
-  async function playNeuralVoice(text: string, codeSwitchLang: string) {
+  async function playNeuralVoice(text: string, _codeSwitchLang: string) {
     const cleanText = sanitizeForSpeech(text);
     if (!cleanText) return;
+
+    const cacheKey = `${voicePersona}:${cleanText}`;
+    const cached = audioCacheRef.current.get(cacheKey);
+    if (cached) {
+      await playAudioBytes(cached, cacheKey);
+      return;
+    }
 
     stopSpeaking();
 
     const abortController = new AbortController();
     ttsAbortRef.current = abortController;
     setIsSpeaking(true);
-
-    const localeMeta =
-      VOICE_LANGUAGES.find((l) => l.code === codeSwitchLang) ?? activeLangMeta;
 
     try {
       const res = await fetch("/api/tts", {
@@ -650,7 +750,6 @@ export function StoreSimulatorClient({
         signal: abortController.signal,
         body: JSON.stringify({
           text: cleanText,
-          codeSwitchLang,
           voiceGender: voicePersona,
         }),
       });
@@ -659,41 +758,18 @@ export function StoreSimulatorClient({
         throw new Error(`TTS returned HTTP ${res.status}`);
       }
 
-      const audioBlob = await res.blob();
+      const audioBuffer = await res.arrayBuffer();
       if (abortController.signal.aborted) return;
 
-      const objectUrl = URL.createObjectURL(audioBlob);
-      audioUrlRef.current = objectUrl;
-
-      const audio = new Audio(objectUrl);
-      audioRef.current = audio;
-
-      audio.onended = () => {
-        if (audioUrlRef.current === objectUrl) {
-          URL.revokeObjectURL(objectUrl);
-          audioUrlRef.current = null;
-        }
-        if (audioRef.current === audio) {
-          audioRef.current = null;
-        }
-        setIsSpeaking(false);
-      };
-
-      audio.onerror = () => {
-        if (audioUrlRef.current === objectUrl) {
-          URL.revokeObjectURL(objectUrl);
-          audioUrlRef.current = null;
-        }
-        setIsSpeaking(false);
-      };
-
-      await audio.play();
+      await playAudioBytes(audioBuffer, cacheKey);
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
         return;
       }
-      // Silent last-resort browser SpeechSynthesis fallback if /api/tts fails
-      speakWithBrowserFallback(cleanText, localeMeta.speechLocale);
+      setIsSpeaking(false);
+      setVoiceError(
+        err instanceof Error ? err.message : "Neural TTS playback failed."
+      );
     }
   }
 
