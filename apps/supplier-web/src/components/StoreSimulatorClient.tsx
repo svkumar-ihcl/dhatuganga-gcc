@@ -1,9 +1,10 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionUser } from "@/lib/auth";
 import { PROMO_TYPES } from "@/lib/catalog";
-import { PortalNav } from "./PortalNav";
 import type { StoreWishlistItem } from "@/lib/wishlistService";
 import {
   calculateCartTotals,
@@ -124,12 +125,16 @@ export function StoreSimulatorClient({
   initialWishlist?: StoreWishlistItem[];
   wishlistTableReady?: boolean;
 }) {
+  const router = useRouter();
   const [data, setData] = useState<StoreDashboardData>(initialData);
   const [, setWishlistItems] =
     useState<StoreWishlistItem[]>(initialWishlist);
-  const [activeTab, setActiveTab] = useState<"voice" | "inventory" | "promos">(
-    "voice"
-  );
+  const [activeView, setActiveView] = useState<
+    "voice" | "inventory" | "upsells"
+  >("voice");
+  const [sidebarExpanded, setSidebarExpanded] = useState(true);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [loadingStore, setLoadingStore] = useState(false);
 
   // Cart state
@@ -289,15 +294,40 @@ export function StoreSimulatorClient({
   }
 
   useEffect(() => {
-    if (!cartOpen) return;
+    if (!cartOpen && !mobileDrawerOpen) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
         setCartOpen(false);
+        setMobileDrawerOpen(false);
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cartOpen]);
+  }, [cartOpen, mobileDrawerOpen]);
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+      router.push("/");
+      router.refresh();
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+
+  function handleHamburgerClick() {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setMobileDrawerOpen((prev) => !prev);
+    } else {
+      setSidebarExpanded((prev) => !prev);
+    }
+  }
+
+  function selectNavView(view: "voice" | "inventory" | "upsells") {
+    setActiveView(view);
+    setMobileDrawerOpen(false);
+  }
 
   function triggerCartFeedback(itemLabel: string) {
     setCartPulse(false);
@@ -783,23 +813,244 @@ export function StoreSimulatorClient({
   const activeLangMeta =
     VOICE_LANGUAGES.find((l) => l.code === voiceLang) ?? VOICE_LANGUAGES[0];
 
+  const renderSidebarContent = (collapsed: boolean) => (
+    <>
+      <div className="gmail-nav-group">
+        <button
+          type="button"
+          className={`gmail-nav-item ${
+            activeView === "voice" ? "gmail-nav-item-active" : ""
+          }`}
+          onClick={() => selectNavView("voice")}
+          title="Voice AI"
+        >
+          <svg
+            width="19"
+            height="19"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+            <line x1="12" x2="12" y1="19" y2="22" />
+          </svg>
+          {!collapsed && <span className="gmail-nav-label">Voice AI</span>}
+        </button>
+
+        <button
+          type="button"
+          className={`gmail-nav-item ${
+            activeView === "inventory" ? "gmail-nav-item-active" : ""
+          }`}
+          onClick={() => selectNavView("inventory")}
+          title={`Inventory (${lowStockItems.length} low stock)`}
+        >
+          <svg
+            width="19"
+            height="19"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M16.5 9.4 7.55 4.24" />
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+            <polyline points="3.29 7 12 12 20.71 7" />
+            <line x1="12" x2="12" y1="22" y2="12" />
+          </svg>
+          {!collapsed && (
+            <>
+              <span className="gmail-nav-label">Inventory</span>
+              <span className="gmail-nav-badge">{lowStockItems.length}</span>
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className={`gmail-nav-item ${
+            activeView === "upsells" ? "gmail-nav-item-active" : ""
+          }`}
+          onClick={() => selectNavView("upsells")}
+          title={`Upsells & Promos (${data.promotions.length})`}
+        >
+          <svg
+            width="19"
+            height="19"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z" />
+            <path d="M7 7h.01" />
+          </svg>
+          {!collapsed && (
+            <>
+              <span className="gmail-nav-label">Upsells &amp; Promos</span>
+              <span className="gmail-nav-badge">{data.promotions.length}</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      <div>
+        <div className="gmail-nav-divider" />
+        <div className="gmail-nav-group">
+          <Link
+            href="/"
+            className="gmail-nav-item"
+            title="Home"
+            onClick={() => setMobileDrawerOpen(false)}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+              <polyline points="9 22 9 12 15 12 15 22" />
+            </svg>
+            {!collapsed && <span className="gmail-nav-label">Home</span>}
+          </Link>
+
+          <Link
+            href="/admin"
+            className="gmail-nav-item"
+            title="Store Admin"
+            onClick={() => setMobileDrawerOpen(false)}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect width="7" height="9" x="3" y="3" rx="1" />
+              <rect width="7" height="5" x="14" y="3" rx="1" />
+              <rect width="7" height="9" x="14" y="12" rx="1" />
+              <rect width="7" height="5" x="3" y="16" rx="1" />
+            </svg>
+            {!collapsed && <span className="gmail-nav-label">Store Admin</span>}
+          </Link>
+
+          {!collapsed && sessionUser && (
+            <div className="gmail-role-box">Role: {sessionUser.role}</div>
+          )}
+
+          {sessionUser && (
+            <button
+              type="button"
+              className="gmail-nav-item"
+              disabled={loggingOut}
+              onClick={handleLogout}
+              title="Logout"
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" x2="9" y1="12" y2="12" />
+              </svg>
+              {!collapsed && (
+                <span className="gmail-nav-label">
+                  {loggingOut ? "Logging out..." : "Logout"}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+    </>
+  );
+
   return (
-    <div className="portal-shell">
-      <header className="topbar store-topbar">
-        <div>
-          <span className="brand-eyebrow">
-            GCC Baqala App • Store &amp; Voice AI Simulator
-          </span>
-          <h1>Baqala Replenishment &amp; Upsell</h1>
-          <p>
-            Live Supabase store inventory (&lt; 4 days remaining alerts),
-            supplier volume-tier &amp; new-brand cross-sell upsells in AED + 5%
-            UAE VAT, and multilingual Gemini AI voice simulator.
-          </p>
+    <div className="gmail-shell">
+      {/* Gmail-Style Top App Bar */}
+      <header className="gmail-appbar">
+        <div className="gmail-appbar-left">
+          <button
+            type="button"
+            className="gmail-menu-btn"
+            onClick={handleHamburgerClick}
+            aria-label="Toggle navigation menu"
+            aria-expanded={mobileDrawerOpen || sidebarExpanded}
+          >
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="4" x2="20" y1="6" y2="6" />
+              <line x1="4" x2="20" y1="12" y2="12" />
+              <line x1="4" x2="20" y1="18" y2="18" />
+            </svg>
+          </button>
+
+          <div className="gmail-brand-block">
+            <span className="gmail-brand-mark">DG</span>
+            <span className="gmail-brand-title">Dhatuganga</span>
+            {sessionUser?.role === "store_owner" ? (
+              <span className="gmail-store-pill">
+                {data.selectedStore.name} ({data.selectedStore.emirate})
+              </span>
+            ) : (
+              <select
+                id="storeSelector"
+                aria-label="Select Baqala"
+                className="gmail-store-select"
+                value={data.selectedStore.id}
+                disabled={loadingStore}
+                onChange={(e) => refreshStore(e.target.value)}
+              >
+                {data.stores.map((store) => (
+                  <option key={store.id} value={store.id}>
+                    {store.name} ({store.emirate})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
 
         <div className="header-actions-wrap">
-          <PortalNav activePath="/store" sessionUser={sessionUser} />
           <button
             type="button"
             className={`cart-trigger-btn ${
@@ -837,102 +1088,46 @@ export function StoreSimulatorClient({
         </div>
       )}
 
-      {/* Store Selector Bar */}
-      <section className="store-toolbar-modern" aria-label="Store Selector">
-        <div className="store-select-group">
-          {sessionUser?.role === "store_owner" ? (
-            <div className="store-locked-badge">
-              <span>
-                {data.selectedStore.name} ({data.selectedStore.emirate})
-              </span>
-            </div>
-          ) : (
-            <>
-              <label
-                htmlFor="storeSelector"
-                style={{ fontWeight: 700, fontSize: 13 }}
-              >
-                Select Baqala:
-              </label>
-              <select
-                id="storeSelector"
-                value={data.selectedStore.id}
-                disabled={loadingStore}
-                onChange={(e) => refreshStore(e.target.value)}
-              >
-                {data.stores.map((store) => (
-                  <option key={store.id} value={store.id}>
-                    {store.name} ({store.emirate})
-                  </option>
-                ))}
-              </select>
-            </>
-          )}
-        </div>
-
-        <div className="store-pills-row">
-          <span className="pill">
-            Owner: {data.selectedStore.ownerName} •{" "}
-            {data.selectedStore.phoneE164}
-          </span>
-          <span
-            className={`pill ${
-              lowStockItems.length > 0 ? "" : "pill-green"
-            }`}
-          >
-            Low Stock (&lt; 4d): {lowStockItems.length} SKUs
-          </span>
-          <span className="pill pill-green">
-            Active Promos: {data.promotions.length}
-          </span>
-        </div>
-      </section>
-
-      {/* Menu-Driven Tab Navigation (Default: Voice AI) */}
-      <nav className="store-tab-bar" aria-label="Store Workspace Tabs">
-        <button
-          type="button"
-          className={`store-tab-pill ${
-            activeTab === "voice" ? "store-tab-pill-active" : ""
-          }`}
-          onClick={() => setActiveTab("voice")}
-        >
-          <span>Voice AI</span>
-        </button>
-
-        <button
-          type="button"
-          className={`store-tab-pill ${
-            activeTab === "inventory" ? "store-tab-pill-active" : ""
-          }`}
-          onClick={() => setActiveTab("inventory")}
-        >
-          <span>Inventory</span>
-          <span className="store-tab-badge">{lowStockItems.length}</span>
-        </button>
-
-        <button
-          type="button"
-          className={`store-tab-pill ${
-            activeTab === "promos" ? "store-tab-pill-active" : ""
-          }`}
-          onClick={() => setActiveTab("promos")}
-        >
-          <span>Upsells &amp; Promos</span>
-          <span className="store-tab-badge">{data.promotions.length}</span>
-        </button>
-      </nav>
-
-      <main>
-        {/* Tab 1 (Default): Intact Test Live Gemini AI Agent */}
+      {/* Mobile Overlay Drawer (< lg) */}
+      {mobileDrawerOpen && (
         <div
-          className={
-            activeTab === "voice"
-              ? "store-voice-centered"
-              : "store-tab-panel-hidden"
-          }
+          className="gmail-mobile-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Store Navigation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setMobileDrawerOpen(false);
+            }
+          }}
         >
-          <section className="card">
+          <aside className="gmail-mobile-drawer">
+            {renderSidebarContent(false)}
+          </aside>
+        </div>
+      )}
+
+      <div className="gmail-body">
+        {/* Desktop Collapsible Left Rail (>= lg) */}
+        <aside
+          className={`gmail-sidebar ${
+            sidebarExpanded ? "" : "gmail-sidebar-collapsed"
+          }`}
+          aria-label="Store Sidebar Navigation"
+        >
+          {renderSidebarContent(!sidebarExpanded)}
+        </aside>
+
+        <main className="gmail-main">
+          {/* View 1 (Default): Intact Test Live Gemini AI Agent */}
+          <div
+            className={
+              activeView === "voice"
+                ? "store-voice-centered"
+                : "store-tab-panel-hidden"
+            }
+          >
+            <section className="card">
             <div className="card-header">
               <div>
                 <h2 className="card-title">Test Live Gemini AI Agent</h2>
@@ -1254,10 +1449,10 @@ export function StoreSimulatorClient({
           </section>
         </div>
 
-        {/* Tab 2: Store Inventory & Daily Demand */}
+        {/* View 2: Store Inventory & Daily Demand */}
         <div
           className={
-            activeTab === "inventory"
+            activeView === "inventory"
               ? "store-tab-wide"
               : "store-tab-panel-hidden"
           }
@@ -1277,7 +1472,7 @@ export function StoreSimulatorClient({
               </span>
             </div>
 
-            <div className="store-tab-scroll-list">
+            <div className="gmail-scroll-list">
               <div className="sku-list">
                 {data.inventory.map((item) => {
                   const isCritical =
@@ -1353,10 +1548,10 @@ export function StoreSimulatorClient({
           </section>
         </div>
 
-        {/* Tab 3: Active Supplier Upsells & Cross-Sells */}
+        {/* View 3: Active Supplier Upsells & Cross-Sells */}
         <div
           className={
-            activeTab === "promos"
+            activeView === "upsells"
               ? "store-tab-wide"
               : "store-tab-panel-hidden"
           }
@@ -1378,7 +1573,7 @@ export function StoreSimulatorClient({
               </span>
             </div>
 
-            <div className="store-tab-scroll-list">
+            <div className="gmail-scroll-list">
               <div className="offer-list">
                 {data.promotions.map((promo) => {
                   const isCrossSell =
@@ -1470,7 +1665,8 @@ export function StoreSimulatorClient({
             </div>
           </section>
         </div>
-      </main>
+        </main>
+      </div>
 
       {/* Slide-Over Order Cart Drawer */}
       {cartOpen && (
