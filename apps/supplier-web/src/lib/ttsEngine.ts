@@ -27,9 +27,19 @@ export function isVoiceboxConfigured(): boolean {
   return Boolean(url && !url.includes("your-voicebox-url"));
 }
 
+interface VoiceboxProfileEntry {
+  id?: string;
+  profile_id?: string;
+  name?: string;
+  voice_type?: string;
+  preset_engine?: string;
+  preset_voice_id?: string;
+}
+
 async function resolveVoiceboxProfileId(
   baseUrl: string,
   voiceGender: VoiceGender,
+  activeEngine: string,
   apiKey?: string
 ): Promise<string> {
   const explicitByGender =
@@ -55,11 +65,23 @@ async function resolveVoiceboxProfileId(
   }
 
   const profiles = (await res.json()) as
-    | Array<{ id?: string; profile_id?: string; name?: string }>
-    | { profiles?: Array<{ id?: string; profile_id?: string; name?: string }> };
+    | VoiceboxProfileEntry[]
+    | { profiles?: VoiceboxProfileEntry[] };
 
   const list = Array.isArray(profiles) ? profiles : profiles.profiles ?? [];
-  const firstId = list[0]?.id ?? list[0]?.profile_id;
+  const engineLower = activeEngine.toLowerCase();
+  const preferred =
+    (engineLower
+      ? list.find(
+          (p) =>
+            p.voice_type === "preset" &&
+            p.preset_engine?.toLowerCase() === engineLower
+        )
+      : undefined) ??
+    list.find((p) => p.voice_type === "preset") ??
+    list[0];
+
+  const firstId = preferred?.id ?? preferred?.profile_id;
   if (!firstId) {
     throw new Error(
       "No Voicebox voice profiles found. Create a voice profile in Voicebox or set VOICEBOX_PROFILE_ID."
@@ -76,16 +98,31 @@ async function synthesizeWithVoicebox(params: {
 }): Promise<{ bytes: Buffer; contentType: string; provider: string }> {
   const baseUrl = process.env.VOICEBOX_URL!.trim().replace(/\/+$/, "");
   const apiKey = process.env.VOICEBOX_API_KEY?.trim();
+  const engine = process.env.VOICEBOX_ENGINE?.trim() ?? "";
+  const isKokoro = engine.toLowerCase() === "kokoro";
+
   const profileId = await resolveVoiceboxProfileId(
     baseUrl,
     params.voiceGender,
+    engine,
     apiKey
   );
 
-  const engine = process.env.VOICEBOX_ENGINE?.trim();
-  const instruct =
-    process.env.VOICEBOX_INSTRUCT?.trim() ||
-    "warm, friendly, smiling B2B sales rep";
+  const instruct = !isKokoro
+    ? process.env.VOICEBOX_INSTRUCT?.trim() ||
+      "warm, friendly, smiling B2B sales rep"
+    : "";
+
+  const payload: Record<string, unknown> = {
+    text: params.text,
+    profile_id: profileId,
+  };
+  if (engine) {
+    payload.engine = engine;
+  }
+  if (!isKokoro && instruct) {
+    payload.instruct = instruct;
+  }
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -102,12 +139,7 @@ async function synthesizeWithVoicebox(params: {
       method: "POST",
       headers,
       signal: controller.signal,
-      body: JSON.stringify({
-        text: params.text,
-        profile_id: profileId,
-        ...(engine ? { engine } : {}),
-        instruct,
-      }),
+      body: JSON.stringify(payload),
     });
 
     if (!res.ok) {
