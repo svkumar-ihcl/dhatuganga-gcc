@@ -149,15 +149,88 @@ async function synthesizeWithVoicebox(params: {
       );
     }
 
-    const arrayBuf = await res.arrayBuffer();
-    const contentType =
-      res.headers.get("content-type")?.split(";")[0]?.trim() || "audio/wav";
+    const rawContentType =
+      res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ||
+      "";
 
-    return {
-      bytes: Buffer.from(arrayBuf),
-      contentType,
-      provider: "voicebox",
+    if (rawContentType.startsWith("audio/")) {
+      const arrayBuf = await res.arrayBuffer();
+      return {
+        bytes: Buffer.from(arrayBuf),
+        contentType: rawContentType,
+        provider: "voicebox",
+      };
+    }
+
+    const genJson = (await res.json()) as {
+      id?: string;
+      generation_id?: string;
+      status?: string;
+      error?: string;
     };
+    const generationId = String(genJson.id ?? genJson.generation_id ?? "").trim();
+    if (!generationId) {
+      throw new Error(
+        `Voicebox /generate returned JSON without generation id: ${JSON.stringify(genJson).slice(0, 200)}`
+      );
+    }
+
+    const authHeaders: Record<string, string> = {};
+    if (apiKey) {
+      authHeaders.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const audioUrl = `${baseUrl}/audio/${encodeURIComponent(generationId)}`;
+    const statusUrl = `${baseUrl}/generate/${encodeURIComponent(generationId)}/status`;
+
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const audioRes = await fetch(audioUrl, {
+        method: "GET",
+        headers: authHeaders,
+        signal: controller.signal,
+      });
+
+      if (audioRes.ok) {
+        const audioType =
+          audioRes.headers.get("content-type")?.split(";")[0]?.trim() ||
+          "audio/wav";
+        const audioBuf = await audioRes.arrayBuffer();
+        if (audioBuf.byteLength > 0 && !audioType.includes("application/json")) {
+          return {
+            bytes: Buffer.from(audioBuf),
+            contentType: audioType,
+            provider: "voicebox",
+          };
+        }
+      }
+
+      if (attempt < 9) {
+        const statusRes = await fetch(statusUrl, {
+          method: "GET",
+          headers: authHeaders,
+          signal: controller.signal,
+        }).catch(() => null);
+
+        if (statusRes?.ok) {
+          const stJson = (await statusRes.json().catch(() => ({}))) as {
+            status?: string;
+            error?: string;
+          };
+          const st = String(stJson.status ?? "").toLowerCase();
+          if (st === "failed" || st === "error") {
+            throw new Error(
+              `Voicebox generation ${generationId} failed: ${stJson.error ?? st}`
+            );
+          }
+        }
+
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+
+    throw new Error(
+      `Voicebox audio for generation ${generationId} was not ready in time.`
+    );
   } finally {
     clearTimeout(timer);
   }
