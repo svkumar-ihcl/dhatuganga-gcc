@@ -131,8 +131,10 @@ async function synthesizeWithVoicebox(params: {
     headers.Authorization = `Bearer ${apiKey}`;
   }
 
+  const startMs = Date.now();
+  let generationId = "";
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
+  const timer = setTimeout(() => controller.abort(), 45_000);
 
   try {
     const res = await fetch(`${baseUrl}/generate`, {
@@ -155,6 +157,11 @@ async function synthesizeWithVoicebox(params: {
 
     if (rawContentType.startsWith("audio/")) {
       const arrayBuf = await res.arrayBuffer();
+      console.log("[voicebox-tts] Completed direct audio:", {
+        generationId: null,
+        elapsedMs: Date.now() - startMs,
+        bytes: arrayBuf.byteLength,
+      });
       return {
         bytes: Buffer.from(arrayBuf),
         contentType: rawContentType,
@@ -168,7 +175,7 @@ async function synthesizeWithVoicebox(params: {
       status?: string;
       error?: string;
     };
-    const generationId = String(genJson.id ?? genJson.generation_id ?? "").trim();
+    generationId = String(genJson.id ?? genJson.generation_id ?? "").trim();
     if (!generationId) {
       throw new Error(
         `Voicebox /generate returned JSON without generation id: ${JSON.stringify(genJson).slice(0, 200)}`
@@ -196,6 +203,12 @@ async function synthesizeWithVoicebox(params: {
           "audio/wav";
         const audioBuf = await audioRes.arrayBuffer();
         if (audioBuf.byteLength > 0 && !audioType.includes("application/json")) {
+          console.log("[voicebox-tts] Completed polled audio:", {
+            generationId,
+            elapsedMs: Date.now() - startMs,
+            attempt: attempt + 1,
+            bytes: audioBuf.byteLength,
+          });
           return {
             bytes: Buffer.from(audioBuf),
             contentType: audioType,
@@ -231,6 +244,14 @@ async function synthesizeWithVoicebox(params: {
     throw new Error(
       `Voicebox audio for generation ${generationId} was not ready in time.`
     );
+  } catch (err) {
+    console.error("[voicebox-tts] Failed or aborted:", {
+      generationId: generationId || null,
+      elapsedMs: Date.now() - startMs,
+      aborted: err instanceof Error && err.name === "AbortError",
+      error: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
   } finally {
     clearTimeout(timer);
   }
