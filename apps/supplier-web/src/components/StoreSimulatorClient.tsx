@@ -921,7 +921,7 @@ export function StoreSimulatorClient({
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 35_000);
+    const timeoutId = setTimeout(() => controller.abort(), 45_000);
 
     try {
       const res = await fetch("/api/voice-sim", {
@@ -932,9 +932,9 @@ export function StoreSimulatorClient({
           storeId: data.selectedStore.id,
           language: voiceLang,
           overrideGstHour: simulatedGstHour,
-          stream: true,
+          stream: false,
           voiceGender: voicePersona,
-          includeAudio: voiceAudioReply,
+          includeAudio: false,
           messages: nextMessages
             .filter((m) => !m.isError && !m.text.startsWith("Error:"))
             .map((m) => ({ role: m.role, text: m.text })),
@@ -1093,7 +1093,7 @@ export function StoreSimulatorClient({
     } catch (err) {
       const errorMessage =
         err instanceof Error && err.name === "AbortError"
-          ? "Voice AI request timed out after 35 seconds. Please try again."
+          ? "Voice AI request timed out after 45 seconds. Please try again."
           : err instanceof Error
           ? err.message
           : "Voice simulator error.";

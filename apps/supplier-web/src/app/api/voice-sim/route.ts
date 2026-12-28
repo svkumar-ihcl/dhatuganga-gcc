@@ -397,12 +397,20 @@ export async function POST(request: Request) {
           try {
             sendEvent("meta", responsePayload);
 
-            if (body.includeAudio !== false && sanitizedReply) {
+            if (body.includeAudio === true && sanitizedReply) {
               try {
-                const audio = await synthesizeNeuralSpeech({
-                  text: sanitizedReply,
-                  voiceGender,
-                });
+                const audio = await Promise.race([
+                  synthesizeNeuralSpeech({
+                    text: sanitizedReply,
+                    voiceGender,
+                  }),
+                  new Promise<never>((_, reject) =>
+                    setTimeout(
+                      () => reject(new Error("Inline TTS exceeded 9.5s budget")),
+                      9_500
+                    )
+                  ),
+                ]);
                 sendEvent("audio", {
                   audioBase64: audio.bytes.toString("base64"),
                   contentType: audio.contentType,
