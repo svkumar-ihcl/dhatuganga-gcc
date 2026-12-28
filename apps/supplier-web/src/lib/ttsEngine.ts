@@ -132,7 +132,7 @@ async function synthesizeWithVoicebox(params: {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), 30_000);
 
   try {
     const res = await fetch(`${baseUrl}/generate`, {
@@ -183,7 +183,7 @@ async function synthesizeWithVoicebox(params: {
     const audioUrl = `${baseUrl}/audio/${encodeURIComponent(generationId)}`;
     const statusUrl = `${baseUrl}/generate/${encodeURIComponent(generationId)}/status`;
 
-    for (let attempt = 0; attempt < 10; attempt++) {
+    for (let attempt = 0; attempt < 30; attempt++) {
       const audioRes = await fetch(audioUrl, {
         method: "GET",
         headers: authHeaders,
@@ -204,7 +204,7 @@ async function synthesizeWithVoicebox(params: {
         }
       }
 
-      if (attempt < 9) {
+      if (attempt < 29) {
         const statusRes = await fetch(statusUrl, {
           method: "GET",
           headers: authHeaders,
@@ -224,7 +224,7 @@ async function synthesizeWithVoicebox(params: {
           }
         }
 
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, 750));
       }
     }
 
@@ -276,7 +276,7 @@ async function synthesizeWithElevenLabs(params: {
   )}?output_format=mp3_44100_128`;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), 30_000);
 
   try {
     const res = await fetch(url, {
