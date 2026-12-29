@@ -336,13 +336,16 @@ async function synthesizeWithGeminiTts(params: {
 }): Promise<{ bytes: Buffer; contentType: string; provider: string }> {
   const voiceName = LOCKED_GEMINI_VOICE_NAMES[params.voiceGender];
   const modelsToTry = [
-    process.env.GEMINI_TTS_MODEL?.trim(),
+    process.env.GEMINI_TTS_MODEL?.trim() || "gemini-3.8-flash-lite-tts",
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.8-flash-tts",
     "gemini-2.5-flash-preview-tts",
   ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
 
   let lastError = "Gemini TTS unavailable.";
 
   for (const model of modelsToTry) {
+    const startMs = Date.now();
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
       params.apiKey
     )}`;
@@ -361,7 +364,7 @@ async function synthesizeWithGeminiTts(params: {
               role: "user",
               parts: [
                 {
-                  text: `Read aloud warmly and naturally in one consistent speaker voice: ${params.text}`,
+                  text: `Speak warmly, naturally, and friendly like a helpful neighborhood distributor rep in one consistent speaker voice: ${params.text}`,
                 },
               ],
             },
@@ -388,6 +391,9 @@ async function synthesizeWithGeminiTts(params: {
           lastError = `TTS_RATE_LIMIT_${res.status}`;
           continue;
         }
+        console.warn(
+          `[tts] Gemini TTS (${model}) returned HTTP ${res.status}: ${errBody.slice(0, 200)}`
+        );
         lastError = `Gemini TTS (${model}) returned HTTP ${res.status}`;
         continue;
       }
@@ -417,13 +423,26 @@ async function synthesizeWithGeminiTts(params: {
       if (mimeType.includes("l16") || mimeType.includes("pcm")) {
         const rateMatch = mimeType.match(/rate=(\d+)/);
         const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+        const wavBytes = wrapPcmAsWav(rawBytes, sampleRate);
+        console.log("[gemini-tts] Completed:", {
+          model,
+          voiceName,
+          elapsedMs: Date.now() - startMs,
+          bytes: wavBytes.byteLength,
+        });
         return {
-          bytes: wrapPcmAsWav(rawBytes, sampleRate),
+          bytes: wavBytes,
           contentType: "audio/wav",
           provider: "gemini-tts",
         };
       }
 
+      console.log("[gemini-tts] Completed:", {
+        model,
+        voiceName,
+        elapsedMs: Date.now() - startMs,
+        bytes: rawBytes.byteLength,
+      });
       return {
         bytes: rawBytes,
         contentType: mimeType.split(";")[0] || "audio/wav",
@@ -446,8 +465,29 @@ export async function synthesizeNeuralSpeech(params: {
     throw new Error("Text for speech synthesis is empty.");
   }
 
-  // 1. Open-source Voicebox (self-hosted / local FastAPI) — primary when VOICEBOX_URL is set.
-  if (isVoiceboxConfigured()) {
+  const providerPref = process.env.TTS_PROVIDER?.trim().toLowerCase();
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const hasGeminiKey = Boolean(
+    geminiKey && !geminiKey.includes("your-gemini-api-key")
+  );
+
+  // 1. Explicit Gemini Paid TTS (or when VOICEBOX_URL is unset and Gemini is available)
+  if (providerPref === "gemini") {
+    if (!hasGeminiKey) {
+      throw new Error("GEMINI_API_KEY is not configured for Gemini TTS.");
+    }
+    return synthesizeWithGeminiTts({
+      apiKey: geminiKey!,
+      text: cleanText,
+      voiceGender: params.voiceGender,
+    });
+  }
+
+  // 2. Optional Voicebox (only when VOICEBOX_URL is set and provider is not forced to gemini/elevenlabs)
+  if (
+    (providerPref === "voicebox" || !providerPref) &&
+    isVoiceboxConfigured()
+  ) {
     try {
       return await synthesizeWithVoicebox({
         text: cleanText,
@@ -455,13 +495,13 @@ export async function synthesizeNeuralSpeech(params: {
       });
     } catch (err) {
       console.warn("[tts] Voicebox error, checking fallback providers:", err);
-      if (process.env.TTS_PROVIDER?.trim().toLowerCase() === "voicebox") {
+      if (providerPref === "voicebox") {
         throw err;
       }
     }
   }
 
-  // 2. ElevenLabs Flash v2.5 (if configured).
+  // 3. ElevenLabs Flash v2.5 (if configured).
   const elevenLabsKey = process.env.ELEVENLABS_API_KEY?.trim();
   if (elevenLabsKey) {
     try {
@@ -475,14 +515,15 @@ export async function synthesizeNeuralSpeech(params: {
     }
   }
 
-  // 3. Gemini TTS fallback (only if neither Voicebox nor ElevenLabs is active).
-  const geminiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!geminiKey || geminiKey.includes("your-gemini-api-key")) {
-    throw new Error("No neural TTS provider configured (set VOICEBOX_URL or ELEVENLABS_API_KEY).");
+  // 4. Gemini Paid TTS primary fallback when VOICEBOX_URL is unset.
+  if (!hasGeminiKey) {
+    throw new Error(
+      "No neural TTS provider configured (set GEMINI_API_KEY, ELEVENLABS_API_KEY, or VOICEBOX_URL)."
+    );
   }
 
   return synthesizeWithGeminiTts({
-    apiKey: geminiKey,
+    apiKey: geminiKey!,
     text: cleanText,
     voiceGender: params.voiceGender,
   });

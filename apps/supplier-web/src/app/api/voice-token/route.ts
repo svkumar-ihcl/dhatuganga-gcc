@@ -56,7 +56,17 @@ export async function POST(request: Request) {
       );
     }
 
-    // When Voicebox is configured, route voice turns through /api/voice-sim SSE -> Voicebox.
+    const providerPref = process.env.TTS_PROVIDER?.trim().toLowerCase();
+
+    // When TTS_PROVIDER=gemini or Voicebox is configured, route voice turns through /api/voice-sim -> POST /api/tts.
+    if (providerPref === "gemini") {
+      return NextResponse.json({
+        useServerTts: true,
+        provider: "gemini",
+        tdraStatus,
+      });
+    }
+
     if (isVoiceboxConfigured()) {
       return NextResponse.json({
         useServerTts: true,
