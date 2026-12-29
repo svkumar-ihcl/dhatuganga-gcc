@@ -335,6 +335,10 @@ async function synthesizeWithGeminiTts(params: {
   voiceGender: VoiceGender;
 }): Promise<{ bytes: Buffer; contentType: string; provider: string }> {
   const voiceName = LOCKED_GEMINI_VOICE_NAMES[params.voiceGender];
+  const cleanSpokenText = params.text
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   const modelsToTry = [
     process.env.GEMINI_TTS_MODEL?.trim() || "gemini-3.8-flash-lite-tts",
     "gemini-3.8-flash-lite-tts",
@@ -351,7 +355,7 @@ async function synthesizeWithGeminiTts(params: {
     )}`;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), 25_000);
 
     try {
       const res = await fetch(url, {
@@ -362,11 +366,7 @@ async function synthesizeWithGeminiTts(params: {
           contents: [
             {
               role: "user",
-              parts: [
-                {
-                  text: `Speak warmly, naturally, and friendly like a helpful neighborhood distributor rep in one consistent speaker voice: ${params.text}`,
-                },
-              ],
+              parts: [{ text: cleanSpokenText }],
             },
           ],
           generationConfig: {
