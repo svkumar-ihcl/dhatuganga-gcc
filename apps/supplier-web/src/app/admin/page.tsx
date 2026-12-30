@@ -1,5 +1,10 @@
 import { redirect } from "next/navigation";
 import { getServerSession } from "@/lib/auth";
+import {
+  listAdminInventory,
+  listAdminOffers,
+  listAdminVersions,
+} from "@/lib/adminPortalService";
 import { aedToFils, filsToAed } from "@/lib/pricing";
 import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
 import { listStoreWishlist } from "@/lib/wishlistService";
@@ -96,9 +101,25 @@ export default async function StoreAdminPage({
     }
   }
 
-  const wishlistResult = targetStoreId
-    ? await listStoreWishlist(targetStoreId)
-    : { items: [], tableReady: true };
+  const [wishlistResult, inventoryResult, offersResult, versionsResult] =
+    await Promise.all([
+      targetStoreId
+        ? listStoreWishlist(targetStoreId)
+        : Promise.resolve({ items: [], tableReady: true }),
+      targetStoreId
+        ? listAdminInventory(targetStoreId).catch(() => ({
+            items: [],
+            skus: [],
+            suppliers: [],
+          }))
+        : Promise.resolve({ items: [], skus: [], suppliers: [] }),
+      listAdminOffers().catch(() => []),
+      targetStoreId
+        ? listAdminVersions({ type: "all", storeId: targetStoreId }).catch(
+            () => ({ versions: [], tablesReady: false })
+          )
+        : Promise.resolve({ versions: [], tablesReady: false }),
+    ]);
 
   return (
     <StoreAdminClient
@@ -116,6 +137,12 @@ export default async function StoreAdminPage({
       initialOrders={orders}
       initialWishlist={wishlistResult.items}
       wishlistTableReady={wishlistResult.tableReady}
+      initialInventory={inventoryResult.items}
+      initialSkus={inventoryResult.skus}
+      initialSuppliers={inventoryResult.suppliers}
+      initialOffers={offersResult}
+      initialVersions={versionsResult.versions}
+      versionsTableReady={versionsResult.tablesReady}
     />
   );
 }
