@@ -13,6 +13,8 @@ import { formatAed } from "@/lib/pricing";
 import { GmailShell, type GmailNavItem } from "./GmailShell";
 import { MyWishlistCard } from "./MyWishlistCard";
 import { SmartOcrModal } from "./SmartOcrModal";
+import { WhatsAppShareButton } from "./WhatsAppShareButton";
+import { formatWhatsAppMessage } from "@/lib/whatsappClient";
 import type { StoreWishlistItem } from "@/lib/wishlistService";
 import type {
   FeedbackCategory,
@@ -168,6 +170,7 @@ export function StoreAdminClient({
   const [skus, setSkus] = useState<SkuOption[]>(initialSkus);
   const [suppliers] = useState<SupplierOption[]>(initialSuppliers);
   const [invSearch, setInvSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [showMaterialModal, setShowMaterialModal] = useState(false);
   const [editingMaterial, setEditingMaterial] =
     useState<AdminInventoryRow | null>(null);
@@ -327,16 +330,28 @@ export function StoreAdminClient({
     [orders]
   );
 
+  const inventoryCategories = useMemo(() => {
+    const cats = Array.from(
+      new Set(inventory.map((i) => i.category).filter(Boolean))
+    );
+    cats.sort((a, b) => a.localeCompare(b));
+    return cats;
+  }, [inventory]);
+
   const filteredInventory = useMemo(() => {
     const q = invSearch.trim().toLowerCase();
-    if (!q) return inventory;
-    return inventory.filter(
-      (i) =>
+    return inventory.filter((i) => {
+      if (categoryFilter !== "all" && i.category !== categoryFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         i.nameEn.toLowerCase().includes(q) ||
         i.brand.toLowerCase().includes(q) ||
         i.barcode.toLowerCase().includes(q)
-    );
-  }, [inventory, invSearch]);
+      );
+    });
+  }, [inventory, invSearch, categoryFilter]);
 
   const filteredOffers = useMemo(() => {
     return offers.filter((o) => {
@@ -1715,17 +1730,65 @@ export function StoreAdminClient({
               >
                 Smart OCR Scan
               </button>
-              <button
-                type="button"
-                className="btn-ghost"
-                disabled={sendingWhatsApp}
-                style={{ border: "1px solid #b7dfc9", color: "var(--primary)" }}
-                onClick={() => void handleSendWhatsAppAsset("price_list")}
-              >
-                {sendingWhatsApp ? "Sending..." : "Send Price List to WhatsApp"}
-              </button>
+              <WhatsAppShareButton
+                storeId={storeId}
+                phoneE164={storeMeta.match(/\+?\d[\d\s-]{7,}/)?.[0] ?? ""}
+                assetType="price_list"
+                label="Send Price List via WhatsApp"
+                fallbackText={formatWhatsAppMessage({
+                  type: "price_list",
+                  storeName,
+                  items: filteredInventory.slice(0, 20).map((i) => ({
+                    nameEn: i.nameEn,
+                    unitLabel: i.unitLabel,
+                    unitPriceAed: i.unitPriceAed,
+                    currentStockQty: i.currentStockQty,
+                  })),
+                })}
+                onSent={(msg) => setSuccessMsg(msg)}
+              />
             </div>
           </div>
+
+          {inventoryCategories.length > 0 && (
+            <div className="quick-chip-row" style={{ marginBottom: 12 }}>
+              <button
+                type="button"
+                className="quick-chip-btn"
+                style={
+                  categoryFilter === "all"
+                    ? {
+                        background: "var(--primary-soft)",
+                        borderColor: "var(--primary)",
+                        color: "var(--primary)",
+                      }
+                    : undefined
+                }
+                onClick={() => setCategoryFilter("all")}
+              >
+                All ({inventory.length})
+              </button>
+              {inventoryCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className="quick-chip-btn"
+                  style={
+                    categoryFilter === cat
+                      ? {
+                          background: "var(--primary-soft)",
+                          borderColor: "var(--primary)",
+                          color: "var(--primary)",
+                        }
+                      : undefined
+                  }
+                  onClick={() => setCategoryFilter(cat)}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="table-wrap">
             <table className="data-table">
@@ -1768,15 +1831,32 @@ export function StoreAdminClient({
                       <td>
                         <span
                           className={
-                            item.daysRemaining < 2
+                            item.daysRemaining < 4
                               ? "badge-urgent"
-                              : item.isLowStock
+                              : item.daysRemaining <= 10
                                 ? "badge-low"
                                 : "badge-ok"
                           }
                         >
                           {item.daysRemaining}d left
                         </span>
+                        <div className="cover-bar-track" aria-hidden="true">
+                          <div
+                            className={`cover-bar-fill ${
+                              item.daysRemaining < 4
+                                ? "cover-bar-red"
+                                : item.daysRemaining <= 10
+                                  ? "cover-bar-amber"
+                                  : "cover-bar-green"
+                            }`}
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.max(8, Math.round((item.daysRemaining / 15) * 100))
+                              )}%`,
+                            }}
+                          />
+                        </div>
                       </td>
                       <td>
                         <strong>{formatAed(item.unitPriceAed)}</strong>
@@ -1881,15 +1961,28 @@ export function StoreAdminClient({
               >
                 Smart OCR Scan
               </button>
-              <button
-                type="button"
-                className="btn-ghost"
-                disabled={sendingWhatsApp}
-                style={{ border: "1px solid #b7dfc9", color: "var(--primary)" }}
-                onClick={() => void handleSendWhatsAppAsset("active_offers")}
-              >
-                {sendingWhatsApp ? "Sending..." : "Send Offers to WhatsApp"}
-              </button>
+              <WhatsAppShareButton
+                storeId={storeId}
+                phoneE164={storeMeta.match(/\+?\d[\d\s-]{7,}/)?.[0] ?? ""}
+                assetType="active_offers"
+                label="Send Offers via WhatsApp"
+                fallbackText={formatWhatsAppMessage({
+                  type: "active_offers",
+                  storeName,
+                  offers: filteredOffers
+                    .filter((o) => o.active)
+                    .slice(0, 15)
+                    .map((o) => ({
+                      skuName: o.skuName,
+                      unitLabel: o.unitLabel,
+                      unitPriceAed: o.unitPriceAed,
+                      targetPromoQty: o.targetPromoQty,
+                      discountPct: o.discountPct,
+                      supplierName: o.supplierName,
+                    })),
+                })}
+                onSent={(msg) => setSuccessMsg(msg)}
+              />
             </div>
           </div>
 
@@ -2477,6 +2570,40 @@ export function StoreAdminClient({
           }}
         />
       )}
+
+      {/* Mobile Sticky Bottom Bar */}
+      <nav className="mobile-bottom-bar" aria-label="Mobile Quick Navigation">
+        <Link href="/store" className="mobile-bottom-item">
+          <span>Voice</span>
+        </Link>
+        <button
+          type="button"
+          className={`mobile-bottom-item ${
+            activeView === "materials" ? "mobile-bottom-item-active" : ""
+          }`}
+          onClick={() => setActiveView("materials")}
+        >
+          <span>Stock</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-bottom-item ${
+            activeView === "offers" ? "mobile-bottom-item-active" : ""
+          }`}
+          onClick={() => setActiveView("offers")}
+        >
+          <span>Offers</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-bottom-item ${
+            activeView === "orders" ? "mobile-bottom-item-active" : ""
+          }`}
+          onClick={() => setActiveView("orders")}
+        >
+          <span>Orders</span>
+        </button>
+      </nav>
     </GmailShell>
   );
 }

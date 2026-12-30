@@ -21,6 +21,8 @@ import type {
 } from "@/lib/storeService";
 import { evaluateTdraCompliance } from "@/lib/tdra";
 import { sanitizeForSpeech } from "@/lib/speechSanitizer";
+import { WhatsAppShareButton } from "@/components/WhatsAppShareButton";
+import { formatWhatsAppMessage } from "@/lib/whatsappClient";
 
 interface CartLineState {
   skuId: string;
@@ -38,6 +40,7 @@ interface VoiceChatMessage {
   role: "user" | "assistant";
   text: string;
   isError?: boolean;
+  order?: StoreOrderView | null;
   toolTrace?: Array<{
     tool: string;
     args: Record<string, unknown>;
@@ -161,6 +164,7 @@ export function StoreSimulatorClient({
   const [chatInput, setChatInput] = useState("");
   const [callingAgent, setCallingAgent] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [showDebug, setShowDebug] = useState(false);
 
   // Neural TTS + Browser Web Speech API (STT) state
   const [speechSupported, setSpeechSupported] = useState(false);
@@ -823,6 +827,24 @@ export function StoreSimulatorClient({
                 ...prev,
                 recentOrders: [toolPayload.createdOrder!, ...prev.recentOrders],
               }));
+              const confirmedOrder = toolPayload.createdOrder;
+              setMessages((prev) => {
+                const targetId = liveAssistantMsgIdRef.current;
+                if (targetId && prev.some((m) => m.id === targetId)) {
+                  return prev.map((m) =>
+                    m.id === targetId ? { ...m, order: confirmedOrder } : m
+                  );
+                }
+                return [
+                  ...prev,
+                  {
+                    id: `a-order-${Date.now()}`,
+                    role: "assistant",
+                    text: `Order #${confirmedOrder.storeOrderNumber} confirmed.`,
+                    order: confirmedOrder,
+                  },
+                ];
+              });
             }
 
             if (
@@ -975,6 +997,7 @@ export function StoreSimulatorClient({
             id: `a-${Date.now()}`,
             role: "assistant",
             text: cleanReply,
+            order: payload.createdOrder ?? null,
             toolTrace: payload.toolTrace,
           },
         ]);
@@ -1691,6 +1714,16 @@ export function StoreSimulatorClient({
         <div className="header-actions-wrap">
           <button
             type="button"
+            className="btn-ghost"
+            onClick={() => setShowDebug((prev) => !prev)}
+            style={{ fontSize: 12, padding: "6px 10px" }}
+            aria-pressed={showDebug}
+          >
+            {showDebug ? "Hide Debug" : "Debug"}
+          </button>
+
+          <button
+            type="button"
             className={`cart-trigger-btn ${
               cartPulse ? "cart-trigger-pulse" : ""
             }`}
@@ -1777,64 +1810,83 @@ export function StoreSimulatorClient({
               </div>
             </div>
 
-            {/* TDRA Opt-in & Calling Hours Controls */}
-            <div className="preview-box" style={{ marginBottom: 14 }}>
+            {/* Verified Pill (Default) or TDRA Debug Controls */}
+            {!showDebug ? (
               <div
                 style={{
                   display: "flex",
-                  justifyContent: "space-between",
                   alignItems: "center",
-                  gap: 10,
+                  gap: 8,
                   flexWrap: "wrap",
-                  marginBottom: 8,
+                  marginBottom: 14,
                 }}
               >
-                <label
+                <span className="badge-ok">
+                  ✓ Verified • {activeLangMeta.label}
+                </span>
+                {!liveTdraStatus.allowed && (
+                  <span className="badge-warn">{liveTdraStatus.reason}</span>
+                )}
+              </div>
+            ) : (
+              <div className="preview-box" style={{ marginBottom: 14 }}>
+                <div
                   style={{
                     display: "flex",
+                    justifyContent: "space-between",
                     alignItems: "center",
-                    gap: 8,
-                    fontSize: 13,
-                    fontWeight: 700,
-                    cursor: "pointer",
+                    gap: 10,
+                    flexWrap: "wrap",
+                    marginBottom: 8,
                   }}
                 >
-                  <input
-                    type="checkbox"
-                    checked={data.selectedStore.voiceOptIn}
-                    onChange={handleToggleVoiceOptIn}
-                  />
-                  TDRA Voice Call Opt-In (`voice_opt_in`)
-                </label>
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      fontSize: 13,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={data.selectedStore.voiceOptIn}
+                      onChange={handleToggleVoiceOptIn}
+                    />
+                    TDRA Voice Call Opt-In (`voice_opt_in`)
+                  </label>
 
-                <select
-                  aria-label="Simulate GST Calling Hour"
-                  value={simulatedGstHour === null ? "live" : String(simulatedGstHour)}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setSimulatedGstHour(val === "live" ? null : Number(val));
-                  }}
-                  style={{
-                    padding: "5px 8px",
-                    borderRadius: 6,
-                    border: "1px solid var(--border)",
-                    fontSize: 12,
-                  }}
+                  <select
+                    aria-label="Simulate GST Calling Hour"
+                    value={simulatedGstHour === null ? "live" : String(simulatedGstHour)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSimulatedGstHour(val === "live" ? null : Number(val));
+                    }}
+                    style={{
+                      padding: "5px 8px",
+                      borderRadius: 6,
+                      border: "1px solid var(--border)",
+                      fontSize: 12,
+                    }}
+                  >
+                    <option value="live">Clock: Live GST</option>
+                    <option value="10">Test 10:00 GST (Allowed)</option>
+                    <option value="21">Test 21:00 GST (TDRA Blocked)</option>
+                  </select>
+                </div>
+
+                <div
+                  className={`alert ${
+                    liveTdraStatus.allowed ? "alert-success" : "alert-error"
+                  }`}
                 >
-                  <option value="live">Clock: Live GST</option>
-                  <option value="10">Test 10:00 GST (Allowed)</option>
-                  <option value="21">Test 21:00 GST (TDRA Blocked)</option>
-                </select>
+                  {liveTdraStatus.reason}
+                </div>
               </div>
-
-              <div
-                className={`alert ${
-                  liveTdraStatus.allowed ? "alert-success" : "alert-error"
-                }`}
-              >
-                {liveTdraStatus.reason}
-              </div>
-            </div>
+            )}
 
             {/* Language & Voice Persona Selector */}
             <div style={{ marginBottom: 12 }}>
@@ -1918,10 +1970,23 @@ export function StoreSimulatorClient({
                 onPointerUp={handleMicPointerUp}
                 onClick={handleMicClick}
                 title={`Web Speech API (${activeLangMeta.speechLocale})`}
+                style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
               >
-                {isListening
-                  ? `Listening (${activeLangMeta.speechLocale}) — Tap/Release to Send`
-                  : `Hold / Click to Speak (${activeLangMeta.speechLocale})`}
+                {(isListening || isSpeaking) && (
+                  <span className="voice-wave-bars" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                )}
+                <span>
+                  {isListening
+                    ? `Listening (${activeLangMeta.speechLocale}) — Tap/Release to Send`
+                    : isSpeaking
+                    ? "Agent Speaking..."
+                    : `Hold / Click to Speak (${activeLangMeta.speechLocale})`}
+                </span>
               </button>
 
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -2020,13 +2085,66 @@ export function StoreSimulatorClient({
                         </button>
                       </div>
                     )}
+                    {msg.order && (
+                      <div className="chat-receipt-card">
+                        <div className="chat-receipt-row">
+                          <strong>Order #{msg.order.storeOrderNumber}</strong>
+                          <span className="badge-ok">Confirmed</span>
+                        </div>
+                        <div className="chat-receipt-row">
+                          <span>Subtotal</span>
+                          <span>{formatAed(msg.order.subtotalAed)}</span>
+                        </div>
+                        {msg.order.discountAed > 0 && (
+                          <div className="chat-receipt-row" style={{ color: "#047857", fontWeight: 700 }}>
+                            <span>Slab Discount Saved</span>
+                            <span>-{formatAed(msg.order.discountAed)}</span>
+                          </div>
+                        )}
+                        <div className="chat-receipt-row">
+                          <span>5% UAE VAT</span>
+                          <span>{formatAed(msg.order.vatAed)}</span>
+                        </div>
+                        <div className="chat-receipt-total">
+                          <span>Grand Total</span>
+                          <span>{formatAed(msg.order.totalAed)}</span>
+                        </div>
+                        <div style={{ marginTop: 8 }}>
+                          <WhatsAppShareButton
+                            storeId={data.selectedStore.id}
+                            phoneE164={data.selectedStore.phoneE164}
+                            assetType="order_receipt"
+                            label="Send Receipt on WhatsApp"
+                            compact
+                            fallbackText={formatWhatsAppMessage({
+                              type: "order_receipt",
+                              storeName: data.selectedStore.name,
+                              order: {
+                                storeOrderNumber: msg.order.storeOrderNumber,
+                                subtotalAed: msg.order.subtotalAed,
+                                discountAed: msg.order.discountAed,
+                                vatAed: msg.order.vatAed,
+                                totalAed: msg.order.totalAed,
+                                items: msg.order.items.map((it) => ({
+                                  qty: it.qty,
+                                  unitLabel: "unit",
+                                  skuName: it.skuName,
+                                  lineTotalAed: it.lineTotalAed,
+                                })),
+                              },
+                            })}
+                          />
+                        </div>
+                      </div>
+                    )}
                     {msg.toolTrace && msg.toolTrace.length > 0 && (
                       <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {msg.toolTrace.map((t, idx) => (
-                          <span key={`${msg.id}-${idx}`} className="tool-trace-chip">
-                            Tool: {t.tool}
-                          </span>
-                        ))}
+                        {showDebug &&
+                          msg.toolTrace.map((t, idx) => (
+                            <span key={`${msg.id}-${idx}`} className="tool-trace-chip">
+                              Tool: {t.tool}
+                            </span>
+                          ))}
                         {msg.toolTrace.some(
                           (t) =>
                             t.tool === "send_whatsapp_asset" &&
@@ -2043,27 +2161,23 @@ export function StoreSimulatorClient({
 
             {/* Quick Reply & Input */}
             <div style={{ marginTop: 10 }}>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-                <button
-                  type="button"
-                  className="btn-ghost"
-                  disabled={callingAgent}
-                  onClick={() => sendVoiceTurn(activeLangMeta.sampleConfirm)}
-                  style={{ fontSize: 12 }}
-                >
-                  Quick Reply: &ldquo;{activeLangMeta.sampleConfirm}&rdquo;
-                </button>
-                {cart.length > 0 && (
+              <div className="quick-chip-row">
+                {[
+                  "Low stock check",
+                  "Aaj ke offers",
+                  "Send price list on WhatsApp",
+                  "Confirm order",
+                ].map((chip) => (
                   <button
+                    key={chip}
                     type="button"
-                    className="btn-ghost"
+                    className="quick-chip-btn"
                     disabled={callingAgent}
-                    onClick={() => sendVoiceTurn("confirm order")}
-                    style={{ fontSize: 12 }}
+                    onClick={() => sendVoiceTurn(chip)}
                   >
-                    Voice Confirm Cart ({formatAed(cartSummary.totalAed)})
+                    {chip}
                   </button>
-                )}
+                ))}
               </div>
 
               <form

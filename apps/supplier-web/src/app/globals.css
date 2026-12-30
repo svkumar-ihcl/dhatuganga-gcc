@@ -1837,3 +1837,191 @@ body {
 .gmail-scroll-list::-webkit-scrollbar-thumb:hover {
   background: var(--primary);
 }
+
+/* ============================================================
+   Visual Polish: WhatsApp Buttons, Waveform, Receipt Card, Cover Bars, Mobile Bar
+   ============================================================ */
+
+.wa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 9px;
+  border: none;
+  background: #25d366;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(37, 211, 102, 0.25);
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+.wa-btn:hover {
+  background: #1fb857;
+}
+
+.wa-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.voice-wave-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 14px;
+  margin-right: 6px;
+}
+
+.voice-wave-bars span {
+  display: inline-block;
+  width: 3px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: voiceWavePulse 0.85s ease-in-out infinite;
+}
+
+.voice-wave-bars span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.voice-wave-bars span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes voiceWavePulse {
+  0%,
+  100% {
+    height: 5px;
+    opacity: 0.65;
+  }
+  50% {
+    height: 14px;
+    opacity: 1;
+  }
+}
+
+.chat-receipt-card {
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #b7dfc9;
+  background: #f0fdf4;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.chat-receipt-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.chat-receipt-total {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  margin-top: 6px;
+  border-top: 1px dashed #86efac;
+  font-weight: 800;
+  font-size: 13px;
+}
+
+.quick-chip-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.quick-chip-btn {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.quick-chip-btn:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.cover-bar-track {
+  width: 78px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.cover-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.cover-bar-red {
+  background: #ef4444;
+}
+
+.cover-bar-amber {
+  background: #f59e0b;
+}
+
+.cover-bar-green {
+  background: #10b981;
+}
+
+.mobile-bottom-bar {
+  display: flex;
+  position: sticky;
+  bottom: 0;
+  z-index: 45;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 6px 8px;
+  justify-content: space-around;
+  gap: 4px;
+}
+
+@media (min-width: 1024px) {
+  .mobile-bottom-bar {
+    display: none;
+  }
+}
+
+.mobile-bottom-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 4px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.mobile-bottom-item-active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
