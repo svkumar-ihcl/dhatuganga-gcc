@@ -77,6 +77,15 @@ export async function resolveAdminStoreId(
 
   const supabase = getSupabaseAdminClient();
   if (!supabase) return null;
+  const { data: alMadina } = await supabase
+    .from("stores")
+    .select("id")
+    .ilike("name", "%Al Madina%")
+    .order("name", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  if (alMadina?.id) return String(alMadina.id);
+
   const { data } = await supabase
     .from("stores")
     .select("id")
@@ -110,14 +119,14 @@ export async function listAdminInventory(storeId: string): Promise<{
       supabase
         .from("store_inventory")
         .select(
-          "id, store_id, sku_id, current_stock_qty, avg_daily_sales_qty, skus(id, supplier_id, barcode, name_en, brand, category, unit_label, base_unit_price_aed, suppliers(company_name))"
+          "id, store_id, sku_id, current_stock_qty, avg_daily_sales_qty, skus(id, supplier_id, name_en, name_ar, brand, category, unit_label, base_unit_price_aed)"
         )
         .eq("store_id", storeId)
         .order("id", { ascending: true }),
       supabase
         .from("skus")
         .select(
-          "id, supplier_id, barcode, name_en, brand, category, unit_label, base_unit_price_aed"
+          "id, supplier_id, name_en, name_ar, brand, category, unit_label, base_unit_price_aed"
         )
         .eq("active", true)
         .order("name_en", { ascending: true }),
@@ -127,24 +136,34 @@ export async function listAdminInventory(storeId: string): Promise<{
         .order("company_name", { ascending: true }),
     ]);
 
-  if (invErr) throw invErr;
-  if (skuErr) throw skuErr;
-  if (supErr) throw supErr;
+  if (invErr) {
+    console.error("[adminPortalService] store_inventory query failed:", invErr);
+    throw invErr;
+  }
+  if (skuErr) {
+    console.error("[adminPortalService] skus query failed:", skuErr);
+    throw skuErr;
+  }
+  if (supErr) {
+    console.error("[adminPortalService] suppliers query failed:", supErr);
+    throw supErr;
+  }
+
+  const supplierNameById = new Map<string, string>(
+    (supRows ?? []).map((s) => [String(s.id), String(s.company_name ?? "Supplier")])
+  );
 
   const items: AdminInventoryRow[] = (invRows ?? []).map((raw) => {
     const row = raw as Record<string, unknown>;
     const skuRaw = Array.isArray(row.skus) ? row.skus[0] : row.skus;
     const sku = (skuRaw ?? {}) as Record<string, unknown>;
-    const supRaw = Array.isArray(sku.suppliers)
-      ? sku.suppliers[0]
-      : sku.suppliers;
-    const sup = (supRaw ?? {}) as Record<string, unknown>;
     const currentStockQty = Number(row.current_stock_qty ?? 0);
     const avgDailySalesQty = Number(row.avg_daily_sales_qty ?? 0);
     const daysRemaining =
       avgDailySalesQty > 0
         ? Number((currentStockQty / avgDailySalesQty).toFixed(1))
         : 99;
+    const supplierId = sku.supplier_id ? String(sku.supplier_id) : null;
 
     return {
       id: String(row.id),
@@ -160,14 +179,16 @@ export async function listAdminInventory(storeId: string): Promise<{
       avgDailySalesQty,
       daysRemaining,
       isLowStock: avgDailySalesQty > 0 && daysRemaining < 4,
-      supplierId: sku.supplier_id ? String(sku.supplier_id) : null,
-      supplierName: String(sup.company_name ?? "Supplier"),
+      supplierId,
+      supplierName: supplierId
+        ? supplierNameById.get(supplierId) ?? "Supplier"
+        : "Supplier",
     };
   });
 
   const skus = (skuRows ?? []).map((s) => ({
     id: String(s.id),
-    barcode: String(s.barcode ?? ""),
+    barcode: "",
     nameEn: String(s.name_en ?? ""),
     brand: String(s.brand ?? ""),
     category: String(s.category ?? "General"),

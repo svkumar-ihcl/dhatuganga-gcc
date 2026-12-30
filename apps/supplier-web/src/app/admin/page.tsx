@@ -41,14 +41,33 @@ export default async function StoreAdminPage({
       ? searchParams.storeId
       : session.storeId;
 
-  if (!targetStoreId && session.role === "superadmin" && supabase) {
-    const { data: firstStore } = await supabase
+  if (!targetStoreId && supabase) {
+    const { data: alMadina, error: fallbackErr } = await supabase
       .from("stores")
       .select("id")
+      .ilike("name", "%Al Madina%")
       .order("name", { ascending: true })
       .limit(1)
       .maybeSingle();
-    targetStoreId = firstStore?.id ? String(firstStore.id) : null;
+
+    if (fallbackErr) {
+      console.error("[admin/page] Store fallback lookup error:", fallbackErr);
+    }
+
+    if (alMadina?.id) {
+      targetStoreId = String(alMadina.id);
+    } else {
+      const { data: firstStore, error: firstErr } = await supabase
+        .from("stores")
+        .select("id")
+        .order("name", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (firstErr) {
+        console.error("[admin/page] First store lookup error:", firstErr);
+      }
+      targetStoreId = firstStore?.id ? String(firstStore.id) : null;
+    }
   }
 
   let storeName = "Al Madina Mini Mart - Deira";
@@ -107,16 +126,21 @@ export default async function StoreAdminPage({
         ? listStoreWishlist(targetStoreId)
         : Promise.resolve({ items: [], tableReady: true }),
       targetStoreId
-        ? listAdminInventory(targetStoreId).catch(() => ({
-            items: [],
-            skus: [],
-            suppliers: [],
-          }))
+        ? listAdminInventory(targetStoreId).catch((err) => {
+            console.error("[admin/page] listAdminInventory error:", err);
+            return { items: [], skus: [], suppliers: [] };
+          })
         : Promise.resolve({ items: [], skus: [], suppliers: [] }),
-      listAdminOffers().catch(() => []),
+      listAdminOffers().catch((err) => {
+        console.error("[admin/page] listAdminOffers error:", err);
+        return [];
+      }),
       targetStoreId
         ? listAdminVersions({ type: "all", storeId: targetStoreId }).catch(
-            () => ({ versions: [], tablesReady: false })
+            (err) => {
+              console.error("[admin/page] listAdminVersions error:", err);
+              return { versions: [], tablesReady: false };
+            }
           )
         : Promise.resolve({ versions: [], tablesReady: false }),
     ]);
