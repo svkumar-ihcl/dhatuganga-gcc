@@ -259,8 +259,14 @@ export function StoreSimulatorClient({
         storeName: data.selectedStore.name,
         voiceOptIn: data.selectedStore.voiceOptIn,
         overrideGstHour: simulatedGstHour,
+        demoBypass: data.tdraStatus?.demoBypass,
       }),
-    [data.selectedStore.name, data.selectedStore.voiceOptIn, simulatedGstHour]
+    [
+      data.selectedStore.name,
+      data.selectedStore.voiceOptIn,
+      data.tdraStatus?.demoBypass,
+      simulatedGstHour,
+    ]
   );
 
   const cartSummary = useMemo(() => calculateCartTotals(cart), [cart]);
@@ -1874,9 +1880,21 @@ export function StoreSimulatorClient({
                   >
                     <option value="live">Clock: Live GST</option>
                     <option value="10">Test 10:00 GST (Allowed)</option>
-                    <option value="21">Test 21:00 GST (TDRA Blocked)</option>
+                    <option value="21">
+                      {liveTdraStatus.demoBypass
+                        ? "Test 21:00 GST (Demo 24/7 Allowed)"
+                        : "Test 21:00 GST (TDRA Blocked)"}
+                    </option>
                   </select>
                 </div>
+
+                {liveTdraStatus.demoBypass && (
+                  <div style={{ marginBottom: 8 }}>
+                    <span className="pill pill-green" style={{ fontSize: 11 }}>
+                      Demo Mode: 24/7 Calling Enabled
+                    </span>
+                  </div>
+                )}
 
                 <div
                   className={`alert ${
