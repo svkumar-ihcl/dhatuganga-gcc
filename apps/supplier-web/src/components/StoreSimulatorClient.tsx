@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionUser } from "@/lib/auth";
 import { PROMO_TYPES } from "@/lib/catalog";
 import type { StoreWishlistItem } from "@/lib/wishlistService";
+import type { SmartInsightsPayload } from "@/lib/insightsService";
 import {
   calculateCartTotals,
   calculateTierPromotionImpact,
@@ -119,11 +120,13 @@ export function StoreSimulatorClient({
   initialData,
   sessionUser,
   initialWishlist = [],
+  initialInsights,
 }: {
   initialData: StoreDashboardData;
   sessionUser: SessionUser | null;
   initialWishlist?: StoreWishlistItem[];
   wishlistTableReady?: boolean;
+  initialInsights?: SmartInsightsPayload;
 }) {
   const router = useRouter();
   const [data, setData] = useState<StoreDashboardData>(initialData);
@@ -2018,12 +2021,19 @@ export function StoreSimulatorClient({
                       </div>
                     )}
                     {msg.toolTrace && msg.toolTrace.length > 0 && (
-                      <div style={{ marginTop: 6 }}>
+                      <div style={{ marginTop: 6, display: "flex", gap: 6, flexWrap: "wrap" }}>
                         {msg.toolTrace.map((t, idx) => (
                           <span key={`${msg.id}-${idx}`} className="tool-trace-chip">
                             Tool: {t.tool}
                           </span>
                         ))}
+                        {msg.toolTrace.some(
+                          (t) =>
+                            t.tool === "send_whatsapp_asset" &&
+                            Boolean(t.result?.ok)
+                        ) && (
+                          <span className="badge-ok">WhatsApp Sent</span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2092,6 +2102,91 @@ export function StoreSimulatorClient({
               : "store-tab-panel-hidden"
           }
         >
+          {initialInsights && initialInsights.recommendations.length > 0 && (
+            <section
+              className="card"
+              style={{
+                marginBottom: 16,
+                borderColor: "#b7dfc9",
+                background: "var(--primary-soft)",
+              }}
+            >
+              <div className="card-header" style={{ marginBottom: 10 }}>
+                <div>
+                  <span className="brand-eyebrow">
+                    Proactive Smart Insights
+                  </span>
+                  <h2 className="card-title" style={{ marginTop: 6 }}>
+                    Upcoming Event &amp; Festival Stocking Alerts
+                  </h2>
+                  <p className="card-subtitle">
+                    Top 3 recommended SKUs based on upcoming GCC demand spikes
+                    and active supplier slabs.
+                  </p>
+                </div>
+              </div>
+              <div className="sku-list">
+                {initialInsights.recommendations.map((rec) => (
+                  <div key={rec.skuId} className="sku-card">
+                    <div className="sku-card-top">
+                      <span className="sku-card-title">{rec.skuName}</span>
+                      <span className="badge-ok">
+                        {rec.eventTitle} • {rec.demandMultiplier}x
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      {rec.whyMessage}
+                      {rec.promoSummary ? ` (${rec.promoSummary})` : ""}
+                    </div>
+                    <div className="sku-card-bottom">
+                      <div className="sku-card-meta">
+                        <span>
+                          Stock:{" "}
+                          <strong>
+                            {rec.currentStockQty} {rec.unitLabel}
+                          </strong>{" "}
+                          ({rec.daysRemaining}d left)
+                        </span>
+                        <span>
+                          Unit: <strong>{formatAed(rec.unitPriceAed)}</strong>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-inline"
+                        onClick={() => {
+                          setCart((prev) => {
+                            const nextLine: CartLineState = {
+                              skuId: rec.skuId,
+                              skuName: rec.skuName,
+                              unitLabel: rec.unitLabel,
+                              qty: rec.recommendedQty,
+                              unitPriceAed: rec.unitPriceAed,
+                              discountPct: rec.discountPct,
+                              promotionId: rec.promotionId,
+                              platformCommissionPct: rec.promotionId ? 2.5 : 0,
+                            };
+                            const exists = prev.some(
+                              (c) => c.skuId === rec.skuId
+                            );
+                            return exists
+                              ? prev.map((c) =>
+                                  c.skuId === rec.skuId ? nextLine : c
+                                )
+                              : [...prev, nextLine];
+                          });
+                          triggerCartFeedback(rec.skuName);
+                        }}
+                      >
+                        + Add {rec.recommendedQty} {rec.unitLabel} to Cart
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           <section className="card">
             <div className="card-header">
               <div>

@@ -6,6 +6,10 @@ import {
   listAdminVersions,
 } from "@/lib/adminPortalService";
 import { aedToFils, filsToAed } from "@/lib/pricing";
+import {
+  getSmartStockInsights,
+  listUserFeedback,
+} from "@/lib/insightsService";
 import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
 import { listStoreWishlist } from "@/lib/wishlistService";
 import {
@@ -73,6 +77,19 @@ export default async function StoreAdminPage({
   let storeName = "Al Madina Mini Mart - Deira";
   let storeMeta = "Dubai • UAE";
   let orders: AdminOrderRow[] = [];
+  let allStores: Array<{ id: string; name: string; emirate: string }> = [];
+
+  if (supabase) {
+    const { data: storesList } = await supabase
+      .from("stores")
+      .select("id, name, emirate")
+      .order("name", { ascending: true });
+    allStores = (storesList ?? []).map((s) => ({
+      id: String(s.id),
+      name: String(s.name),
+      emirate: String(s.emirate ?? "Dubai"),
+    }));
+  }
 
   if (supabase && targetStoreId) {
     const [{ data: store }, { data: orderRows }] = await Promise.all([
@@ -120,7 +137,7 @@ export default async function StoreAdminPage({
     }
   }
 
-  const [wishlistResult, inventoryResult, offersResult, versionsResult] =
+  const [wishlistResult, inventoryResult, offersResult, versionsResult, insightsResult, feedbackResult] =
     await Promise.all([
       targetStoreId
         ? listStoreWishlist(targetStoreId)
@@ -143,6 +160,28 @@ export default async function StoreAdminPage({
             }
           )
         : Promise.resolve({ versions: [], tablesReady: false }),
+      targetStoreId
+        ? getSmartStockInsights({ storeId: targetStoreId }).catch((err) => {
+            console.error("[admin/page] getSmartStockInsights error:", err);
+            return { events: [], recommendations: [] };
+          })
+        : Promise.resolve({ events: [], recommendations: [] }),
+      listUserFeedback({
+        storeId: session.role === "superadmin" ? null : targetStoreId,
+      }).catch((err) => {
+        console.error("[admin/page] listUserFeedback error:", err);
+        return {
+          items: [],
+          summary: {
+            total: 0,
+            positive: 0,
+            neutral: 0,
+            negative: 0,
+            topCategories: [],
+          },
+          tableReady: false,
+        };
+      }),
     ]);
 
   return (
@@ -167,6 +206,11 @@ export default async function StoreAdminPage({
       initialOffers={offersResult}
       initialVersions={versionsResult.versions}
       versionsTableReady={versionsResult.tablesReady}
+      stores={allStores}
+      initialInsights={insightsResult}
+      initialFeedback={feedbackResult.items}
+      feedbackSummary={feedbackResult.summary}
+      feedbackTableReady={feedbackResult.tableReady}
     />
   );
 }

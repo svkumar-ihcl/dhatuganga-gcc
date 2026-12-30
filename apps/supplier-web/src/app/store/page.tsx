@@ -4,6 +4,7 @@ import { PortalNav } from "@/components/PortalNav";
 import { StoreSimulatorClient } from "@/components/StoreSimulatorClient";
 import { getServerSession } from "@/lib/auth";
 import { getStoreDashboardData } from "@/lib/storeService";
+import { getSmartStockInsights } from "@/lib/insightsService";
 import { listStoreWishlist } from "@/lib/wishlistService";
 
 export const dynamic = "force-dynamic";
@@ -48,7 +49,13 @@ export default async function BaqalaStorePage() {
       ? sessionUser.storeId ?? undefined
       : undefined
   );
-  const initialWishlist = await listStoreWishlist(initialData.selectedStore.id);
+  const [initialWishlist, initialInsights] = await Promise.all([
+    listStoreWishlist(initialData.selectedStore.id),
+    getSmartStockInsights({
+      storeId: initialData.selectedStore.id,
+      storeData: initialData,
+    }).catch(() => ({ events: [], recommendations: [] })),
+  ]);
 
   return (
     <StoreSimulatorClient
@@ -56,6 +63,7 @@ export default async function BaqalaStorePage() {
       sessionUser={sessionUser}
       initialWishlist={initialWishlist.items}
       wishlistTableReady={initialWishlist.tableReady}
+      initialInsights={initialInsights}
     />
   );
 }

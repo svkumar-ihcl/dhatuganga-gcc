@@ -14,6 +14,13 @@ import { GmailShell, type GmailNavItem } from "./GmailShell";
 import { MyWishlistCard } from "./MyWishlistCard";
 import { SmartOcrModal } from "./SmartOcrModal";
 import type { StoreWishlistItem } from "@/lib/wishlistService";
+import type {
+  FeedbackCategory,
+  FeedbackSentiment,
+  FeedbackSummary,
+  SmartInsightsPayload,
+  UserFeedbackRow,
+} from "@/lib/insightsService";
 
 export interface AdminOrderItem {
   id: string;
@@ -111,6 +118,11 @@ export function StoreAdminClient({
   initialOffers = [],
   initialVersions = [],
   versionsTableReady = true,
+  stores = [],
+  initialInsights,
+  initialFeedback = [],
+  feedbackSummary,
+  feedbackTableReady = true,
 }: {
   sessionUser: SessionUser;
   storeId: string;
@@ -126,6 +138,11 @@ export function StoreAdminClient({
   initialOffers?: AdminOfferRow[];
   initialVersions?: AdminVersionRow[];
   versionsTableReady?: boolean;
+  stores?: Array<{ id: string; name: string; emirate: string }>;
+  initialInsights?: SmartInsightsPayload;
+  initialFeedback?: UserFeedbackRow[];
+  feedbackSummary?: FeedbackSummary;
+  feedbackTableReady?: boolean;
 }) {
   const router = useRouter();
   const [activeView, setActiveView] = useState<
@@ -199,6 +216,84 @@ export function StoreAdminClient({
     "inventory" | "offers" | null
   >(null);
   const [importingCsv, setImportingCsv] = useState(false);
+  const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
+
+  // Two-Way Feedback & Trust state
+  const [feedbackList, setFeedbackList] =
+    useState<UserFeedbackRow[]>(initialFeedback);
+  const [fbSentiment, setFbSentiment] =
+    useState<FeedbackSentiment>("positive");
+  const [fbCategory, setFbCategory] = useState<FeedbackCategory>("praise");
+  const [fbMessage, setFbMessage] = useState("");
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+
+  async function handleSubmitFeedback(e: React.FormEvent) {
+    e.preventDefault();
+    if (!fbMessage.trim()) return;
+    setSubmittingFeedback(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storeId,
+          sentiment: fbSentiment,
+          category: fbCategory,
+          message: fbMessage.trim(),
+        }),
+      });
+      const payload = (await res.json()) as {
+        item?: UserFeedbackRow;
+        error?: string;
+      };
+      if (!res.ok || !payload.item) {
+        throw new Error(payload.error ?? "Failed to submit feedback.");
+      }
+      setFeedbackList((prev) => [payload.item!, ...prev]);
+      setFbMessage("");
+      setSuccessMsg("Thank you! Feedback saved to Feedback & Trust log.");
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to submit feedback."
+      );
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  }
+
+  async function handleSendWhatsAppAsset(
+    assetType: "price_list" | "active_offers"
+  ) {
+    setSendingWhatsApp(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch("/api/whatsapp/send-asset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, assetType }),
+      });
+      const payload = (await res.json()) as {
+        phoneE164?: string;
+        status?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(payload.error ?? "Failed to send WhatsApp asset.");
+      }
+      setSuccessMsg(
+        `WhatsApp Sent (${assetType === "active_offers" ? "Active Offers" : "Price List"}) to ${payload.phoneE164 ?? "store"} [${payload.status ?? "sent"}].`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "WhatsApp send failed."
+      );
+    } finally {
+      setSendingWhatsApp(false);
+    }
+  }
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -829,6 +924,22 @@ export function StoreAdminClient({
       }
       headerRight={
         <>
+          {sessionUser.role === "superadmin" && stores.length > 0 && (
+            <select
+              aria-label="Switch Store"
+              className="gmail-store-select"
+              value={storeId}
+              onChange={(e) => {
+                router.push(`/admin?storeId=${encodeURIComponent(e.target.value)}`);
+              }}
+            >
+              {stores.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.emirate})
+                </option>
+              ))}
+            </select>
+          )}
           <span className="pill" style={{ fontSize: 12 }}>
             Role: {sessionUser.role}
           </span>
@@ -1028,6 +1139,214 @@ export function StoreAdminClient({
               onItemsChange={setWishlistItems}
             />
           )}
+
+          {/* Smart Insights Card */}
+          {initialInsights && initialInsights.recommendations.length > 0 && (
+            <section
+              className="card"
+              style={{
+                borderColor: "#b7dfc9",
+                background: "var(--primary-soft)",
+              }}
+            >
+              <div className="card-header">
+                <div>
+                  <span className="brand-eyebrow">Smart Insights</span>
+                  <h2 className="card-title" style={{ marginTop: 6 }}>
+                    Upcoming Festival &amp; Local Demand Alerts
+                  </h2>
+                  <p className="card-subtitle">
+                    Proactive stocking recommendations based on upcoming GCC
+                    events, store cover, and supplier slabs.
+                  </p>
+                </div>
+                <Link
+                  href="/store"
+                  className="btn-primary"
+                  style={{ textDecoration: "none", fontSize: 13 }}
+                >
+                  Order on Voice AI
+                </Link>
+              </div>
+              <div className="sku-list">
+                {initialInsights.recommendations.map((rec) => (
+                  <div key={rec.skuId} className="sku-card">
+                    <div className="sku-card-top">
+                      <span className="sku-card-title">{rec.skuName}</span>
+                      <span className="badge-ok">
+                        {rec.eventTitle} • {rec.demandMultiplier}x
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      {rec.whyMessage}
+                      {rec.promoSummary ? ` (${rec.promoSummary})` : ""}
+                    </div>
+                    <div className="sku-card-bottom">
+                      <div className="sku-card-meta">
+                        <span>
+                          Cover:{" "}
+                          <strong>
+                            {rec.currentStockQty} {rec.unitLabel}
+                          </strong>{" "}
+                          ({rec.daysRemaining}d left)
+                        </span>
+                        <span>
+                          Recommended:{" "}
+                          <strong>
+                            {rec.recommendedQty} {rec.unitLabel}
+                          </strong>
+                        </span>
+                      </div>
+                      <Link
+                        href="/store"
+                        className="btn-inline"
+                        style={{ textDecoration: "none" }}
+                      >
+                        + Add to Cart on /store
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Feedback & Trust Section */}
+          <section className="card">
+            <div className="card-header" style={{ flexWrap: "wrap", gap: 10 }}>
+              <div>
+                <h2 className="card-title">
+                  Feedback &amp; Trust ({feedbackList.length})
+                </h2>
+                <p className="card-subtitle">
+                  Open two-way feedback from Voice AI, WhatsApp, and Store Admin
+                  portal.
+                </p>
+              </div>
+              {feedbackSummary && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <span className="badge-ok">
+                    Positive: {feedbackSummary.positive}
+                  </span>
+                  <span className="pill">
+                    Neutral: {feedbackSummary.neutral}
+                  </span>
+                  <span className="badge-urgent">
+                    Negative: {feedbackSummary.negative}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {!feedbackTableReady && (
+              <div className="alert alert-error" style={{ marginBottom: 12 }}>
+                Run{" "}
+                <code>
+                  supabase/migrations/20261230_smart_insights_and_feedback.sql
+                </code>{" "}
+                in Supabase SQL Editor to persist feedback rows.
+              </div>
+            )}
+
+            <form
+              className="form-stack"
+              onSubmit={handleSubmitFeedback}
+              style={{ marginBottom: 16 }}
+            >
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr",
+                  gap: 10,
+                }}
+              >
+                <div className="field">
+                  <label htmlFor="fbSentiment">Sentiment</label>
+                  <select
+                    id="fbSentiment"
+                    value={fbSentiment}
+                    onChange={(e) =>
+                      setFbSentiment(e.target.value as FeedbackSentiment)
+                    }
+                  >
+                    <option value="positive">Positive</option>
+                    <option value="neutral">Neutral</option>
+                    <option value="negative">Negative</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="fbCategory">Category</label>
+                  <select
+                    id="fbCategory"
+                    value={fbCategory}
+                    onChange={(e) =>
+                      setFbCategory(e.target.value as FeedbackCategory)
+                    }
+                  >
+                    <option value="praise">Praise</option>
+                    <option value="pricing">Pricing</option>
+                    <option value="delivery">Delivery</option>
+                    <option value="quality">Quality</option>
+                    <option value="missing_sku">Missing SKU</option>
+                    <option value="app_ux">App UX</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <input
+                  type="text"
+                  required
+                  value={fbMessage}
+                  onChange={(e) => setFbMessage(e.target.value)}
+                  placeholder="Share pricing, delivery, missing SKU, or product feedback..."
+                  style={{
+                    flex: "1 1 240px",
+                    padding: "9px 12px",
+                    border: "1px solid var(--border)",
+                    borderRadius: 8,
+                    fontSize: 13,
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={submittingFeedback}
+                >
+                  {submittingFeedback ? "Saving..." : "Submit Feedback"}
+                </button>
+              </div>
+            </form>
+
+            {feedbackList.length === 0 ? (
+              <p className="card-subtitle">No feedback submitted yet.</p>
+            ) : (
+              <div className="sku-list">
+                {feedbackList.slice(0, 6).map((fb) => (
+                  <div key={fb.id} className="sku-card">
+                    <div className="sku-card-top">
+                      <span className="sku-card-title">{fb.message}</span>
+                      <span
+                        className={
+                          fb.sentiment === "positive"
+                            ? "badge-ok"
+                            : fb.sentiment === "negative"
+                              ? "badge-urgent"
+                              : "badge-low"
+                        }
+                      >
+                        {fb.sentiment} • {fb.category}
+                      </span>
+                    </div>
+                    <div className="sku-card-meta">
+                      <span>Channel: {fb.channel}</span>
+                      <span>{new Date(fb.createdAt).toLocaleString()}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
       )}
 
@@ -1396,6 +1715,15 @@ export function StoreAdminClient({
               >
                 Smart OCR Scan
               </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={sendingWhatsApp}
+                style={{ border: "1px solid #b7dfc9", color: "var(--primary)" }}
+                onClick={() => void handleSendWhatsAppAsset("price_list")}
+              >
+                {sendingWhatsApp ? "Sending..." : "Send Price List to WhatsApp"}
+              </button>
             </div>
           </div>
 
@@ -1552,6 +1880,15 @@ export function StoreAdminClient({
                 onClick={() => setOcrModalType("offers")}
               >
                 Smart OCR Scan
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={sendingWhatsApp}
+                style={{ border: "1px solid #b7dfc9", color: "var(--primary)" }}
+                onClick={() => void handleSendWhatsAppAsset("active_offers")}
+              >
+                {sendingWhatsApp ? "Sending..." : "Send Offers to WhatsApp"}
               </button>
             </div>
           </div>

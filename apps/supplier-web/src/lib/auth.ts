@@ -3,7 +3,26 @@ import { cookies } from "next/headers";
 
 export const SESSION_COOKIE_NAME = "dg_session";
 
-export type AppUserRole = "superadmin" | "store_owner" | "supplier";
+export type AppUserRole =
+  | "superadmin"
+  | "store_owner"
+  | "store_manager"
+  | "superstore_buyer"
+  | "supplier"
+  | "supplier_admin"
+  | "supplier_ops";
+
+const STORE_ROLES = new Set<AppUserRole>([
+  "store_owner",
+  "store_manager",
+  "superstore_buyer",
+]);
+
+const SUPPLIER_ROLES = new Set<AppUserRole>([
+  "supplier",
+  "supplier_admin",
+  "supplier_ops",
+]);
 
 export interface SessionUser {
   userId: string;
@@ -93,7 +112,12 @@ export async function requireApiRole(
   if (!session) {
     return { ok: false, status: 401, error: "Authentication required." };
   }
-  if (!allowedRoles.includes(session.role)) {
+  const allowed =
+    allowedRoles.includes(session.role) ||
+    (allowedRoles.includes("store_owner") && STORE_ROLES.has(session.role)) ||
+    (allowedRoles.includes("supplier") && SUPPLIER_ROLES.has(session.role));
+
+  if (!allowed) {
     return {
       ok: false,
       status: 403,

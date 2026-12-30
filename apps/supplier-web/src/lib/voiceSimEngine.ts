@@ -23,6 +23,17 @@ import {
   type StoreWishlistItem,
   createWishlistItem,
 } from "@/lib/wishlistService";
+import {
+  type WhatsAppAssetType,
+  buildWhatsAppAssetMessage,
+  sendWhatsAppAsset,
+} from "@/lib/whatsapp";
+import {
+  type FeedbackCategory,
+  type FeedbackSentiment,
+  getSmartStockInsights,
+  submitUserFeedback,
+} from "@/lib/insightsService";
 
 export interface ChatTurnInput {
   role: "user" | "assistant";
@@ -249,6 +260,64 @@ export const GEMINI_TOOLS = [
           required: ["itemName", "requestedQty", "unit", "notifyChannel"],
         },
       },
+      {
+        name: "send_whatsapp_asset",
+        description:
+          "Sends a formatted WhatsApp message (price list, active offers, or latest order receipt) to the store owner's WhatsApp number and logs it in whatsapp_logs. Use whenever the user asks to send price list, rate list, offers, or receipt on WhatsApp.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            asset_type: {
+              type: "STRING",
+              description:
+                "Asset to send: 'price_list', 'active_offers', or 'order_receipt'.",
+            },
+          },
+          required: ["asset_type"],
+        },
+      },
+      {
+        name: "get_smart_stock_insights",
+        description:
+          "Returns top 3 proactive stocking recommendations grounded in upcoming GCC festivals/events (Eid, Ramadan, Diwali, Onam, school/college, match nights, summer, HoReCa weekend), current store inventory days-of-cover, and matching supplier discounts.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            store_id: {
+              type: "STRING",
+              description: "Optional store UUID (defaults to current store).",
+            },
+          },
+        },
+      },
+      {
+        name: "submit_user_feedback",
+        description:
+          "Saves open two-way feedback (praise, pricing concern, delivery note, quality issue, missing SKU, or app UX suggestion) from the store owner or supplier into user_feedback.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            store_id: {
+              type: "STRING",
+              description: "Optional store UUID.",
+            },
+            sentiment: {
+              type: "STRING",
+              description: "'positive', 'neutral', or 'negative'.",
+            },
+            category: {
+              type: "STRING",
+              description:
+                "'pricing', 'quality', 'delivery', 'missing_sku', 'app_ux', or 'praise'.",
+            },
+            message: {
+              type: "STRING",
+              description: "Exact feedback message from the user.",
+            },
+          },
+          required: ["sentiment", "category", "message"],
+        },
+      },
     ],
   },
 ];
@@ -465,6 +534,8 @@ export function buildSystemInstruction(
     `   - You may briefly mention a similar in-stock alternative from the catalog (e.g., "hamare paas Al Ain Mineral Water available hai") ONLY as a cart option, NEVER as the wishlist item.`,
     `   - Example response when asked "bisleri water bottle hai kya?": "Bhai, Bisleri water bottle abhi catalog mein nahi hai. Kya main Bisleri water bottle aapke wishlist mein save kar doon taaki stock aate hi call ya WhatsApp par bata sakein? Agar abhi chahiye, toh Al Ain Mineral Water 24 bottles ka case cart mein add kar sakta hoon."`,
     `   - ONLY invoke \`add_to_wishlist\` after the user confirms. Always pass the user's exact requested brand/product string in \`itemName\`, and leave \`skuId\` and \`supplierId\` omitted/null when the exact brand is not in \`skus\`. After saving, read back the item name, quantity, and notification channel cleanly without symbols or markdown.`,
+    `8. WHATSAPP ASSET SHARING: When the store owner asks to send the price list, rate list, active offers, or order receipt over WhatsApp (e.g., "send me price list over whatsapp", "rate list whatsapp karo", "send offers on whatsapp"), immediately call \`send_whatsapp_asset\` with \`asset_type\` ('price_list', 'active_offers', or 'order_receipt') and confirm briefly in 1 sentence.`,
+    `9. PROACTIVE SMART INSIGHTS & FEEDBACK: Call \`get_smart_stock_insights\` to proactively suggest 1 upcoming festival/event/weekend stocking opportunity (explaining why, days of cover, and any matching slab discount). Whenever the user shares feedback (praise, pricing, delivery, quality, or missing SKU), call \`submit_user_feedback\` and thank them warmly.`,
   ].join("\n");
 }
 
@@ -971,6 +1042,69 @@ export async function executeSimTool(params: {
       unit: wishlistItem.unit,
       notifyChannel: wishlistItem.notifyChannel,
       status: wishlistItem.status,
+    };
+  }
+
+  if (name === "send_whatsapp_asset") {
+    const rawType = String(args.asset_type ?? "price_list").toLowerCase();
+    const assetType: WhatsAppAssetType =
+      rawType === "active_offers"
+        ? "active_offers"
+        : rawType === "order_receipt"
+          ? "order_receipt"
+          : "price_list";
+
+    const messageText = buildWhatsAppAssetMessage({ storeData, assetType });
+    const result = await sendWhatsAppAsset({
+      storeId: storeData.selectedStore.id,
+      phoneE164: storeData.selectedStore.phoneE164,
+      assetType,
+      messageText,
+    });
+
+    return {
+      ok: result.ok,
+      assetType: result.assetType,
+      phoneE164: result.phoneE164,
+      status: result.status,
+      providerMessageId: result.providerMessageId,
+    };
+  }
+
+  if (name === "get_smart_stock_insights") {
+    const insights = await getSmartStockInsights({
+      storeId: storeData.selectedStore.id,
+      storeData,
+    });
+    return {
+      ok: true,
+      storeName: storeData.selectedStore.name,
+      upcomingEvents: insights.events.slice(0, 3).map((e) => ({
+        title: e.title,
+        eventType: e.eventType,
+        demandMultiplier: e.demandMultiplier,
+        insightMessage: e.insightMessage,
+      })),
+      topRecommendations: insights.recommendations,
+    };
+  }
+
+  if (name === "submit_user_feedback") {
+    const saved = await submitUserFeedback({
+      storeId: args.store_id
+        ? String(args.store_id)
+        : storeData.selectedStore.id,
+      channel: "voice",
+      sentiment: (args.sentiment as FeedbackSentiment) ?? "neutral",
+      category: (args.category as FeedbackCategory) ?? "app_ux",
+      message: String(args.message ?? "").trim() || "Voice feedback",
+    });
+    return {
+      ok: true,
+      feedbackId: saved.id,
+      sentiment: saved.sentiment,
+      category: saved.category,
+      message: saved.message,
     };
   }
 

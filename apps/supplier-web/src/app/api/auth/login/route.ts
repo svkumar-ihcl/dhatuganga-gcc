@@ -181,12 +181,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const role: AppUserRole =
-      appUser.role === "superadmin"
-        ? "superadmin"
-        : appUser.role === "supplier"
-        ? "supplier"
-        : "store_owner";
+    const rawRole = String(appUser.role ?? "store_owner");
+    const validRoles: AppUserRole[] = [
+      "superadmin",
+      "supplier",
+      "supplier_admin",
+      "supplier_ops",
+      "store_owner",
+      "store_manager",
+      "superstore_buyer",
+    ];
+    const role: AppUserRole = validRoles.includes(rawRole as AppUserRole)
+      ? (rawRole as AppUserRole)
+      : "store_owner";
 
     const sessionUser = {
       userId: String(appUser.id),
